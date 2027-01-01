@@ -25,6 +25,7 @@ mp = setmetatable({
   observe_property = function(k, _, cb) observers[#observers + 1] = { k, cb } end,
   register_event = function(k, cb) events[#events + 1] = { k, cb } end,
   get_script_name = function() return "omaraptor-hud" end,
+  get_script_directory = function() return "config/scripts" end,
   command_native = function() return {} end,
 }, { __index = function() return function() end end })
 package.preload["mp.options"] = function() return { read_options = function() end } end

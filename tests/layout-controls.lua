@@ -57,6 +57,7 @@ mp = setmetatable({
   register_event = function(k, cb) events[#events + 1] = { k, cb } end,
   register_script_message = function(name, cb) msgs[name] = cb end,
   get_script_name = function() return "omaraptor-hud" end,
+  get_script_directory = function() return "config/scripts" end,
   command_native = function() return {} end,
   command_native_async = function() end,
   commandv = function() end,
