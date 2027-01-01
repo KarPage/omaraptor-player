@@ -1,3 +1,10 @@
+    local capfs = math.floor(fs * 0.78)
+    if capfs < 13 then capfs = 0 end
+    -- only when a key is too short for its own 13px word
+    if capfs > 0 and b.pin and b.pin.h < 28 and (b.pin.y + b.pin.h + capfs) < (p.rgrp.y + p.rgrp.h - 1) then
+      local cy2 = p.rgrp.y + p.rgrp.h - math.max(4, p.rgrp.ip)
+      local function cap(x, txt) mtext(ass, x, cy2, capfs, "FFFFFF", 0x40, txt, 5, "\\fsp1") end
+      if b.smaller and b.larger then
         cap(b.smaller.x + b.smaller.w + math.floor((b.larger.x - b.smaller.x - b.smaller.w) / 2), "SIZE")
       end
       if b.fs then cap(b.fs.x + b.fs.w / 2, "FS") end
@@ -35,7 +42,7 @@
     end)
     local hy = hb.y + hb.ip + math.floor(hb.hh * 0.45)                                          -- header: VOL ...... 080
     mtext(ass, hb.x + hb.ip + 2, hy, math.floor(fs * 0.68), "FFFFFF", 0x58, "VOL", 4, "\\fsp2")
-    mtext(ass, hb.x + hb.w - hb.ip - 2, hy, math.floor(fs * 0.95), fc, 0x00, string.format("%03d", math.floor(vol + 0.5)), 6, "\\b1\\fsp1")
+    mtext(ass, hb.x + hb.w - hb.ip - 2, hy, math.floor(fs * 0.95), fc, 0x00, string.format("%03d", math.floor(vol + 0.5)), 6, "\\b1\\fsp1", sysvol.LED)
     -- notched scale + track + square thumb
     local th = math.max(3, math.floor(r.h * 0.16))
     local ty = math.floor(r.y + r.h * 0.38 - th / 2)
@@ -84,7 +91,7 @@
     mtext(ass, cxv - math.floor(fs * 0.25), p.laby + (nf - tf), tf, muted and RUST or "FFFFFF", muted and 0x30 or 0x58,
       "VOL", 9, "\\fsp2")
     mtext(ass, cxv + math.floor(fs * 0.05), p.laby, nf, muted and RUST or ACCENT, 0x00,
-      string.format("%03d", math.floor(vol + 0.5)), 7, "\\b1\\fsp1")
+      string.format("%03d", math.floor(vol + 0.5)), 7, "\\b1\\fsp1", sysvol.LED)
   end
   -- softkeys / lamps
   local spd = mp.get_property_number("speed") or 1
@@ -206,7 +213,7 @@ end
 -- hover key hints: while the pointer rests on the bar every tile shows its key (no timer: drawn
 -- by the normal render pass, gone on the next one once the pointer leaves)
 local inside                           -- (set below, with hit())
-local KEYCAP = { back = "J", play = "K", fwd = "L", vol = "M", vgauge = "↑↓", spd = "< >", loop = "R",
+local KEYCAP = { back = "J", play = "K", fwd = "L", prev = "N", next = "]", vol = "M", vgauge = "↑↓", spd = "< >", loop = "R",
   link = "I", hud = "H", pin = "P", smaller = "-", larger = "=", fs = "F", new = "O", help = "?", night = "N", seek = "0-9 ← →" }
 local KEYCAP_ABOVE = { hud = true, pin = true, smaller = true, larger = true, fs = true }
 local function keycaps(ass, p, b)
@@ -222,6 +229,7 @@ local function keycaps(ass, p, b)
       elseif name == "night" then x, y = r.x + (r.w - cw) / 2, r.y - ch - 2
       elseif name == "help" then x, y = r.x - 3 - cw, r.y + (r.h - ch) / 2
       elseif name == "play" then x, y = r.x + (r.w - cw) / 2, r.y - ch * 0.6
+      elseif name == "prev" or name == "next" then x, y = r.x + r.w - cw, r.y + r.h - ch * 0.4
       elseif KEYCAP_ABOVE[name] then x, y = r.x + (r.w - cw) / 2, r.y - ch - 2
       elseif name == "seek" and p.remx then x, y = p.remx - cw, p.remy - ch - 3
       elseif name == "seek" then x, y = r.x + r.w - cw, r.y - ch - 2
@@ -235,6 +243,18 @@ local function keycaps(ass, p, b)
 end
 render = function()
   if hud.dead then return end
+  if hud.skin == "300zx" or hud.skin == "golf2" then
+    pcall(function() ov:remove() end)
+    -- tips_open does not hide the dash. open_tips / skin_set set the under-panel
+    -- flag; prompt and card still call set_modal(true) themselves.
+    local mod = hud.active_mod()
+    if mod and mod.render then mod.render() end
+    if tips_open then render_tips() end
+    -- F-22 paints its veil on the path below. This branch returns first,
+    -- so the same veil has to be asked for here. Level 0 clears a leftover.
+    if hud.night_draw then hud.night_draw() end
+    return
+  end
   if (hud.night or 0) > 0 and hud.night_draw then hud.night_draw() end
   frame.t = mp.get_time()
   local w, h = mp.get_osd_size()
@@ -243,7 +263,7 @@ render = function()
   state.panel, state.buttons = p, b
   if state.fade <= 0 then ov:remove(); return end
   local ass = assdraw.ass_new()
-  local paused, muted = mp.get_property_bool("pause"), mp.get_property_bool("mute")
+  local paused, muted = mp.get_property_bool("pause"), (ytvol and ytvol.muted_hud and ytvol.muted_hud()) or false
   local full = mp.get_property_bool("fullscreen")
   local k = stroke(p)
   if b.seek then
@@ -312,7 +332,46 @@ render = function()
       local col, al = chrome(ass, p, name, r, on)
       glyph(r, col, al)
     end
-    btn("back", false, function(r, c, al) mtext(ass, r.x + r.w / 2, r.y + r.h / 2, math.floor(r.h * 0.38), c, al, "-10", 5) end)
+    local function g_track(ass, r, col, al, fwd)    -- |<< previous / >>| next, sharp
+      local cx, cy = math.floor(r.x + r.w / 2), math.floor(r.y + r.h / 2)
+      local s = math.max(4, math.floor(math.min(r.w * 0.5, r.h) * 0.26))
+      local bw = math.max(2, math.floor(s * 0.32))
+      local tw = math.floor(s * 0.95)
+      local x0 = cx - math.floor((bw + 2 * tw) / 2)
+      shape(ass, col, al, function(d)
+        if fwd then
+          tri(d, x0, cy - s, x0 + tw, cy, x0, cy + s)
+          tri(d, x0 + tw, cy - s, x0 + 2 * tw, cy, x0 + tw, cy + s)
+          d:rect_cw(x0 + 2 * tw, cy - s, x0 + 2 * tw + bw, cy + s)
+        else
+          d:rect_cw(x0, cy - s, x0 + bw, cy + s)
+          tri(d, x0 + bw + tw, cy - s, x0 + bw, cy, x0 + bw + tw, cy + s)
+          tri(d, x0 + bw + 2 * tw, cy - s, x0 + bw + tw, cy, x0 + bw + 2 * tw, cy + s)
+        end
+      end)
+    end
+    local function seek_txt(r, c, al, txt)
+      local sz = math.floor((r.tile and r.tile.h or r.h) * (r.tile and 0.32 or 0.38))
+      if not r.tile and r.h < r.w * 0.8 then sz = math.floor(r.h * 0.48) end
+      mtext(ass, r.x + r.w / 2, r.y + r.h / 2 + (r.tile and math.floor(r.h * 0.06) or 0), sz, c, al, txt, 5)
+    end
+    local function split(sk, tk, txt, fwd)          -- A: one framed square, two targets
+      local rs, rt = b[sk], b[tk]; if not (rs and rt and rs.tile) then return false end
+      local hn = state.hot == tk and tk or (press_fx.name == tk and tk or sk)
+      local c, al = chrome(ass, p, hn, rs.tile, false)
+      local dim_c, dim_a = "FFFFFF", 0x70
+      local lit = state.hot == sk or state.hot == tk or fx_k(hn) > 0
+      shape(ass, "FFFFFF", lit and 0xA8 or 0xC0, function(d)
+        local i = math.max(4, math.floor(rs.tile.w * 0.14)); d:rect_cw(rs.x + i, rt.y, rs.x + rs.w - i, rt.y + 1)
+      end)
+      seek_txt(rs, hn == sk and c or dim_c, hn == sk and al or dim_a, txt)
+      g_track(ass, rt, hn == tk and c or dim_c, hn == tk and al or dim_a, fwd)
+      return true
+    end
+    if not split("back", "prev", "-10", false) then
+      btn("back", false, function(r, c, al) seek_txt(r, c, al, "-10") end)
+      btn("prev", false, function(r, c, al) g_track(ass, r, c, al, false) end)
+    end
     if style == "f22" and b.play and not hud.light and boot_ok(1) then draw_dial(ass, p, b.play, paused, muted) else
     btn("play", style == "f22" or not paused, function(r, c, al)   -- f22: jade while playing, amber while paused
       g_play(ass, r, c, al, paused)
@@ -321,10 +380,13 @@ render = function()
       end
     end)
     end
-    btn("fwd", false, function(r, c, al) mtext(ass, r.x + r.w / 2, r.y + r.h / 2, math.floor(r.h * 0.38), c, al, "+10", 5) end)
+    if not split("fwd", "next", "+10", true) then
+      btn("fwd", false, function(r, c, al) seek_txt(r, c, al, "+10") end)
+      btn("next", false, function(r, c, al) g_track(ass, r, c, al, true) end)
+    end
     btn("vol", muted, function(r, c, al)
       if style == "f22" and p.eq and eq.have and boot_ok(4) then draw_meter(ass, p, p.eq, muted)
-      else g_vol(ass, p, r, c, al, muted, mp.get_property_number("volume")) end
+      else g_vol(ass, p, r, c, al, muted, ytvol and ytvol.shown or 0) end
     end)
     local function key_icon(r)
       if r.h >= 42 then return { x = r.x, y = r.y + math.floor(r.h * 0.02), w = r.w, h = math.floor(r.h * 0.60) } end
@@ -387,13 +449,17 @@ render = function()
     shape(ass, INK, 0xA8, function(d) d:rect_cw(r.x, r.y, r.x + r.w, r.y + r.h) end)
     local col, al = chrome(ass, p, name, r, false)
     if name == "new" then g_line(ass, r, col, al, true, k)
-    else mtext(ass, r.x + r.w / 2, r.y + r.h / 2, math.max(13, math.floor(p.fs * 1.05)), col, al, "?", 5) end
+    else
+      local qf = math.max(13, math.floor(p.fs * 1.05))
+      if p.FS and h > w then qf = math.min(qf, math.max(13, math.floor(r.h * 0.72))) end   -- 1.4.4 portrait: fits the smaller key
+      mtext(ass, r.x + r.w / 2, r.y + r.h / 2, qf, col, al, "?", 5)
+    end
   end
   if b.night then
     local r = b.night
     local lvl = hud.night or 0
     shape(ass, INK, 0xA8, function(d) d:rect_cw(r.x, r.y, r.x + r.w, r.y + r.h) end)
-    local col, al = chrome(ass, p, "night", r, lvl > 0)
+    local col, al = chrome(ass, p, "night", r, false)   -- rest dim like ±10; jade cap below carries on-state
     local word, sub
     if r.w >= r.h * 3 then word, sub = "NIGHT", ({ "OFF", "DIM", "DIMMER" })[lvl + 1]
     elseif r.w >= r.h * 1.8 then word = ({ "OFF", "DIM", "DIM+" })[lvl + 1]
@@ -478,3 +544,26 @@ local function set_section(on)
     mp.input_disable_section(HELP_SECTION)
     mp.input_disable_section(hud.NIGHT_SECTION)
     mp.input_disable_section(NEW_SECTION)
+    for _, sec in pairs(TAPES) do mp.input_disable_section(sec) end
+    state.section_on = false
+  end
+  publish()
+end
+
+inside = function(r, x, y)
+  return r and x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h
+end
+
+local function hit(x, y)
+  for name, r in pairs(state.buttons) do
+    if name ~= "time" and inside(r.grab or r, x, y) then return name end
+  end
+end
+
+-- show / hide --------------------------------------------------------------------------------
+local function stop_fade() if fade_timer then fade_timer:kill(); fade_timer = nil end end
+
+local function fade_to(target, done)
+  stop_fade()
+  local step = (target - state.fade) / FADE_STEPS
+  if step == 0 then if done then done() end; return end

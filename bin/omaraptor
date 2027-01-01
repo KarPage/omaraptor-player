@@ -28,6 +28,8 @@
 # Every "omaraptor <url>" opens its own window (own IPC socket), placed in a free corner, fully
 # on screen. The other commands act on ONE player: the one whose control bar ran them, else
 # the focused omaraptor window, else the omaraptor window you used last.
+#   omaraptor skin [f22|300zx|query|list]   switch the HUD skin live (persisted).
+#                           F-22 is the default and looks exactly as before.
 # Uninstall: rm ~/.local/bin/omaraptor ~/.config/hypr/omaraptor.lua; rm -r ~/.config/omaraptor
 #            and remove the require("hypr.omaraptor") line from ~/.config/hypr/hyprland.lua
 
@@ -633,7 +635,39 @@ case ${1:-} in
     [[ -n $SOCK && -S $SOCK ]] && ipc_quick '{"command":["script-message","omaraptor-autoplay","next"]}' ||
       notify "No omaraptor player is open (SUPER+ALT+Y starts one)"
     exit 0 ;;
-  -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  skin)
+    want=${2:-query}
+    case $want in
+      f22|300zx|query|list) ;;
+      *) echo "usage: omaraptor skin [f22|300zx|query|list]" >&2; exit 2 ;;
+    esac
+    # persist even if no player is open, so the next launch uses this skin
+    state="${XDG_STATE_HOME:-$HOME/.local/state}/omaraptor"
+    mkdir -p "$state"
+    if [[ $want == f22 || $want == 300zx ]]; then
+      printf '%s\n' "$want" > "$state/skin"
+    fi
+    # Live switch is best-effort and must never block: write the state file first,
+    # then poke any player with a short socat timeout. A stuck HUD cannot hang the CLI.
+    if [[ $want == f22 || $want == 300zx ]]; then
+      # try each socket with a short timeout; ignore failures
+      for s in "${XDG_RUNTIME_DIR:-/tmp}"/omaraptor-${UID}.sock "${XDG_RUNTIME_DIR:-/tmp}"/omaraptor-${UID}-*.sock; do
+        [[ -S $s ]] || continue
+        msg=$(jq -nc --arg s "$want" '{command:["script-message","omaraptor-hud","skin",$s]}')
+        printf '%s\n' "$msg" | socat -t0.15 - "UNIX-CONNECT:$s" >/dev/null 2>&1 || true
+      done
+    fi
+    if [[ $want == query || $want == list ]]; then
+      cur=f22
+      if [[ -f $state/skin ]]; then
+        cur=$(tr -d '[:space:]' < "$state/skin" || true)
+        [[ $cur == f22 || $cur == 300zx ]] || cur=f22
+      fi
+      echo "$cur"
+    fi
+    exit 0 ;;
+  -h|--help)
+ sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 
 if [[ -n ${1:-} ]]; then          # explicit url wins

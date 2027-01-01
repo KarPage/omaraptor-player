@@ -81,3 +81,7 @@ o.bind("SUPER + ALT + P", "OmaRaptor: play / pause", omaraptor .. " pause")
 o.bind("SUPER + ALT + M", "OmaRaptor: mute", omaraptor .. " mute")
 o.bind("SUPER + ALT + B", "OmaRaptor: back 10 s", omaraptor .. " back")
 o.bind("SUPER + ALT + N", "OmaRaptor: forward 10 s", omaraptor .. " fwd")
+
+-- chief:omaraptor-nobar (Dec 6, 2026): Omarchy 4.6 workspace modes add hyprbars
+-- title bars; OmaRaptor draws its own frame, so hide the bar on its windows.
+hl.window_rule({ match = { class = "^omaraptor$" }, ["hyprbars:no_bar"] = true })

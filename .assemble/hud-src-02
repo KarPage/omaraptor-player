@@ -1,32 +1,3 @@
-        local p = P[i]
-        for j = i + 1, n do
-          local q = P[j]
-          if p.x0 < q.x1 and q.x0 < p.x1 and p.y0 < q.y1 and q.y0 < p.y1 then
-            local ri, rj = find(i), find(j); if ri ~= rj then par[rj] = ri end
-          end
-        end
-      end
-      groups = 0
-      local X0, Y0, X1, Y1, area = 1e9, 1e9, -1e9, -1e9, 0
-      for i = 1, n do
-        local r = find(i)
-        local p = P[i]
-        X0, Y0, X1, Y1 = min(X0, p.x0), min(Y0, p.y0), max(X1, p.x1), max(Y1, p.y1)
-        if r == i then groups = groups + 1 end
-      end
-      if groups > 12 then groups = 1 end                 -- many tiny strips: event count wins
-      if groups > 1 then
-        -- per-group bbox area vs the whole bbox: only split when it actually saves bitmap area
-        local gb = {}
-        for i = 1, n do
-          local r, p = find(i), P[i]
-          local b = gb[r]
-          if not b then gb[r] = { p.x0, p.y0, p.x1, p.y1 } else
-            b[1], b[2], b[3], b[4] = min(b[1], p.x0), min(b[2], p.y0), max(b[3], p.x1), max(b[4], p.y1) end
-        end
-        for _, b in pairs(gb) do area = area + (b[3] - b[1] + 16) * (b[4] - b[2] + 16) end
-        local whole = (X1 - X0 + 16) * (Y1 - Y0 + 16)
-        if area * 2 > whole or whole - area < 64 * 40000 then groups = 1 end  -- split only for >= 40k px saved
       end
     end
     if groups == 1 then
@@ -44,10 +15,10 @@
     end
   end
 end
-local function mtext(ass, x, y, size, color, alpha, s, an, extra)
+local function mtext(ass, x, y, size, color, alpha, s, an, extra, font)
   ass:new_event()
   ass:append(string.format("{\\an%d\\pos(%d,%d)\\fn%s\\fs%d\\bord0\\shad0\\1c&H%s&\\1a&H%s&\\fsp0%s}%s",
-    an or 5, x, y, MONO, size, color, a(alpha), extra or "", s))
+    an or 5, x, y, font or MONO, size, color, a(alpha), extra or "", s))
 end
 -- status icon for the centre readout, drawn inline in the same text event (no extra event):
 -- PLAYING = a small solid play triangle, PAUSED = two thin bars; ~ the old square glyph's size
@@ -110,12 +81,16 @@ local function chrome(ass, p, name, r, on)
   end
   local col, al = "FFFFFF", 0x90
   if hot or on then col, al = (on and ON or ACCENT), 0x00 end
+  local rest_dim = (name == "back" or name == "fwd" or name == "prev" or name == "next" or name == "new" or name == "help" or name == "night")
+    and not hot and not on and k <= 0
+  if rest_dim then col, al = "FFFFFF", 0x80 end          -- ~50% frame opacity at rest
   shape(ass, col, al, function(d)
     outline(d, r.x, r.y, r.w, r.h, t)
     if style == "segment" or HUD() then ticks(d, r.x, r.y, r.w, r.h, t + 1, math.floor(r.h * 0.22)) end
   end)
   if k > 0.35 then return INK, 0x00 end
   if on then return ON, 0x00 end
+  if rest_dim then return "FFFFFF", 0x70 end             -- ~56% label opacity at rest
   return "FFFFFF", hot and 0x00 or 0x10
 end
 
@@ -193,21 +168,78 @@ local function draw_dial(ass, p, r, paused, muted)
   local pos, dur = mp.get_property_number("time-pos"), mp.get_property_number("duration")
   if pos and remfx.cur then pos = remfx.cur(pos) or pos end
   local f = (pos and dur and dur > 0) and math.max(0, math.min(1, pos / dur)) or 0
-  -- OUTER: playback progress, four quarter arcs (gaps = 25 / 50 / 75 %)
+  local pulse = 0.5
+  if not paused then pulse = 0.5 - 0.5 * math.cos(mp.get_time() * 2 * math.pi / 2.8) end
+  -- OUTER: playback progress, four quarter arcs (gaps = 25 / 50 / 75 %). Geometry is the live arc.
+  -- Neon glow rides the filled part only (no fill, so no glow, on live / no-duration).
+  -- Pulse while playing (~2.8 s), steady when paused. No timer of its own: remfx 25 Hz.
   local Ro = P * 0.64; local Ri = Ro - th
   local gq, F = 4, f * 360
   shape(ass, "FFFFFF", 0xC0, function(d) for q = 0, 3 do
     local a0 = math.max(q * 90 + gq, F)
     if a0 < q * 90 + 90 - gq then arc(d, cx, cy, Ri, Ro, a0, q * 90 + 90 - gq) end
   end end)
-  if F > gq then shape(ass, SC, 0x00, function(d) for q = 0, 3 do
-    local a0, a1 = q * 90 + gq, math.min(q * 90 + 90 - gq, F)
-    if a1 > a0 then arc(d, cx, cy, Ri - th * 0.4, Ro + th * 0.4, a0, a1) end
-  end end) end
+  if F > gq then
+    -- Colour-coded trail: the stretch filled after each REM remaining-time threshold
+    -- takes that stage's colour (jade -> amber -> red). Earlier fill stays jade.
+    -- Tip follows the newest colour. Bezel, halo and glyph are unchanged (still SC).
+    local function fill_span(d, deg0, deg1)
+      if deg1 <= deg0 then return end
+      for q = 0, 3 do
+        local a0, a1 = math.max(q * 90 + gq, deg0), math.min(q * 90 + 90 - gq, deg1)
+        if a1 > a0 then arc(d, cx, cy, Ri - th * 0.4, Ro + th * 0.4, a0, a1) end
+      end
+    end
+    local Fa, Fr, tipc, apulse = F, F, ACCENT, pulse
+    if dur and dur > 0 and not is_live() then
+      local R = remfx.ramp
+      Fa = (1 - remfx.ramp_t(R.amber, dur) / dur) * 360
+      Fr = (1 - remfx.ramp_t(R.stages[1], dur) / dur) * 360
+      local _, c = remfx.state(pos, dur)
+      if c.stage and c.stage > 0 then
+        tipc = c.vcol or ALERT
+        if not paused then
+          apulse = 0.5 - 0.5 * math.cos(mp.get_time() * 2 * math.pi / R.period[c.stage])
+        end
+      elseif c.vcol == AMBER or c.scol == AMBER then
+        tipc = AMBER
+      end
+    end
+    local function glow_span(deg0, deg1, col)
+      if deg1 <= deg0 then return end
+      local function glow(bord, blur, fill_al, bord_al)
+        ass:new_event()
+        ass:append(string.format("{\\an7\\pos(0,0)\\shad0\\bord%s\\blur%s\\1c&H%s&\\3c&H%s&\\1a&H%s&\\3a&H%s&}",
+          bord, blur, col, col, a(fill_al), a(bord_al)))
+        ass:draw_start(); fill_span(ass, deg0, deg1); ass:draw_stop()
+      end
+      glow(math.max(3, P * 0.055), math.max(4, P * 0.08), 0xFF, 0xB8 - math.floor(apulse * 0x28))
+      glow(math.max(1.5, P * 0.022), math.max(2, P * 0.035), 0xE8, 0x90 - math.floor(apulse * 0x30))
+    end
+    local j1 = math.min(F, Fa)
+    local a1 = math.min(F, Fr)
+    glow_span(0, j1, ACCENT)
+    glow_span(Fa, a1, AMBER)
+    glow_span(Fr, F, tipc)
+    shape(ass, ACCENT, 0x00, function(d) fill_span(d, 0, j1) end)
+    if a1 > Fa then shape(ass, AMBER, 0x00, function(d) fill_span(d, Fa, a1) end) end
+    if F > Fr then shape(ass, tipc, 0x00, function(d) fill_span(d, Fr, F) end) end
+    local tx, ty = ang(cx, cy, (Ri + Ro) / 2, F)
+    local tip = math.max(2.2, P * 0.032)
+    ass:new_event()
+    ass:append(string.format("{\\an7\\pos(0,0)\\shad0\\bord%s\\blur%s\\1c&H%s&\\3c&H%s&\\1a&H%s&\\3a&H%s&}",
+      math.max(2, P * 0.04), math.max(3, P * 0.06), tipc, tipc, a(0xC0), a(0x80 - math.floor(apulse * 0x30))))
+    ass:draw_start(); arc(ass, tx, ty, 0, tip * 1.15, 0, 360); ass:draw_stop()
+    local core = paused and (tipc == ACCENT and SC or tipc) or (tipc == ACCENT and NEON_CORE or remfx.mix(tipc, "FFFFFF", 0.7))
+    shape(ass, core, 0x20 - math.floor(apulse * 0x20), function(d)
+      arc(d, tx, ty, 0, tip * 0.7, 0, 360)
+    end)
+  end
+
   shape(ass, "FFFFFF", 0x10, function(d) radial(d, cx, cy, Ri - th * 2, Ro + th * 2, F, math.max(1, th)) end)   -- progress index
-  -- MIDDLE: volume, 270 deg in 10 clean segments (open at the bottom)
+  -- MIDDLE: mpv/YouTube volume, 270 deg in 10 clean segments (open at the bottom)
   local Vo = P * 0.565; local Vi = Vo - th * 1.3
-  local vol = math.max(0, math.min(100, mp.get_property_number("volume") or 0))
+  local vol = math.max(0, math.min(100, (ytvol and ytvol.shown) or 0))
   local N, A0, SW = 10, -135, 270
   local seg = SW / N
   local lit = math.floor(vol / 100 * N + 0.5)
@@ -236,21 +268,30 @@ local function draw_dial(ass, p, r, paused, muted)
       shape(ass, SC, al, function(d) radial(d, cx, cy, Ti, To, done * 15, wf) end)
     end
   end
-  -- BUTTON: dark glass disc, one crisp rim
+  -- INNER disc: soft jade halo + thicker bezel + bolder glowing glyph.
+  -- Slow pulse while playing (~2.8 s), steady when paused. Click flash is unchanged below.
+  local ha = 0xD8 - math.floor(pulse * 0x30)
+  shape(ass, ACCENT, ha, function(d) arc(d, cx, cy, 0, Rb * 1.16, 0, 360) end)
+  -- BUTTON: dark glass disc, slightly thicker rim
   shape(ass, INK, 0x60, function(d) arc(d, cx, cy, 0, Rb, 0, 360) end)
   if hot then shape(ass, SC, 0xE6, function(d) arc(d, cx, cy, 0, Rb, 0, 360) end) end
   if k > 0 then shape(ass, SC, 255 - math.floor(k * 230), function(d) arc(d, cx, cy, 0, Rb, 0, 360) end) end
-  shape(ass, SC, hot and 0x00 or 0x20, function(d) arc(d, cx, cy, Rb - math.max(1, P * 0.014), Rb, 0, 360) end)
+  local rim = math.max(2, P * 0.026)
+  local rim_al = hot and 0x00 or (paused and 0x20 or (0x28 - math.floor(pulse * 0x18)))
+  shape(ass, SC, rim_al, function(d) arc(d, cx, cy, Rb - rim, Rb, 0, 360) end)
   local gc = k > 0.35 and INK or SC
-  local s = P * 0.14
-  shape(ass, gc, 0x00, function(d)
-    if paused then tri(d, cx - 0.55 * s, cy - s, cx + s, cy, cx - 0.55 * s, cy + s)
+  local s = P * 0.175
+  local function glyph(d, sc)
+    local ss = s * (sc or 1)
+    if paused then tri(d, cx - 0.55 * ss, cy - ss, cx + ss, cy, cx - 0.55 * ss, cy + ss)
     else
-      local bw = math.max(2, math.floor(s * 0.28 + 0.5))
-      local x1 = math.floor(cx - s * 0.5); local x2 = math.floor(cx + s * 0.5) - bw
-      d:rect_cw(x1, cy - s, x1 + bw, cy + s); d:rect_cw(x2, cy - s, x2 + bw, cy + s)
+      local bw = math.max(2, math.floor(ss * 0.32 + 0.5))
+      local x1 = math.floor(cx - ss * 0.5); local x2 = math.floor(cx + ss * 0.5) - bw
+      d:rect_cw(x1, cy - ss, x1 + bw, cy + ss); d:rect_cw(x2, cy - ss, x2 + bw, cy + ss)
     end
-  end)
+  end
+  shape(ass, gc, 0xA0 - math.floor(pulse * 0x40), function(d) glyph(d, 1.18) end)   -- soft glow pass
+  shape(ass, gc, 0x00, function(d) glyph(d, 1) end)
   if paused and P >= 30 then
     mtext(ass, cx, cy + Rb * 0.62, math.max(7, math.floor(P * 0.095)), gc, 0x20, "HOLD", 5, "\\fsp2")
   end
@@ -395,9 +436,25 @@ local function draw_seek(ass, p, r)
     end
     if sc and #sc.labels > 0 then
       local ly = y0 + 4 + tL + math.floor(lf * 0.1)
+      -- portrait only: skip tick labels that collide with the riding time tag (landscape unchanged)
+      local hide_lab, tx_est, tw_est = sysvol.compact(), nil, nil
+      if hide_lab then
+        local tfs = math.max(9, math.floor(lf * (p.FS and 1.25 or 0.95)))
+        local _, tlen = remfx.tms(remfx.cur(pos), tfs, 0x50)
+        tw_est = math.floor(tlen * tfs * 0.6 + tfs * 0.8) + math.floor(tfs * 0.3)
+        tx_est = math.max(r.x - math.floor(tfs * 0.3), math.min(r.x + r.w - (tw_est - math.floor(tfs * 0.3)) + math.floor(tfs * 0.3), math.floor(px - (tw_est - math.floor(tfs * 0.3)) / 2))) - math.floor(tfs * 0.15)
+      end
       for _, k in ipairs(sc.labels) do
-        local passed = k[1] <= px
-        mtext(ass, k[1], ly, lf, passed and ACCENT or "FFFFFF", passed and 0x00 or 0x60, k[2], k[3], "\\fsp0")
+        local skip = false
+        if hide_lab and tw_est then
+          local labw = #(k[2] or "") * lf * 0.62
+          local lx0 = (k[3] == 7) and k[1] or (k[1] - labw / 2)
+          skip = not (lx0 + labw < tx_est or lx0 > tx_est + tw_est)
+        end
+        if not skip then
+          local passed = k[1] <= px
+          mtext(ass, k[1], ly, lf, passed and ACCENT or "FFFFFF", passed and 0x00 or 0x60, k[2], k[3], "\\fsp0")
+        end
       end
     end
     -- machined index: hairline through the tape, bevelled bug head above it, riding time tag
@@ -510,3 +567,16 @@ local function drop_cp(c)
     or (c >= 0x2460 and c <= 0x24FF and c ~= 0x24C2)
 end
 local SEP = { "|", "/", "-", "~", ":", "·", "•", "–", "—", ",", "+" }
+local function is_sep(t) for _, x in ipairs(SEP) do if t == x then return true end end return false end
+local clean_cache = { k = nil, v = nil, k2 = nil, v2 = nil }
+local function clean_title(str)
+  if str == clean_cache.k then return clean_cache.v end
+  if str == clean_cache.k2 then return clean_cache.v2 end
+  local out, n = {}, 0
+  if str:find("[\128-\255]") then
+    for ch in str:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+      local c, b = 0, ch:byte(1)
+      if b < 0x80 then c = b
+      elseif b < 0xE0 then c = (b % 0x20) * 0x40 + (ch:byte(2) or 0) % 0x40
+      elseif b < 0xF0 then c = ((b % 0x10) * 0x40 + (ch:byte(2) or 0) % 0x40) * 0x40 + (ch:byte(3) or 0) % 0x40
+      else c = 0x1F000 end                             -- 4-byte = astral plane: treat as emoji (dropped)

@@ -1,16 +1,3 @@
-local function is_sep(t) for _, x in ipairs(SEP) do if t == x then return true end end return false end
-local clean_cache = { k = nil, v = nil, k2 = nil, v2 = nil }
-local function clean_title(str)
-  if str == clean_cache.k then return clean_cache.v end
-  if str == clean_cache.k2 then return clean_cache.v2 end
-  local out, n = {}, 0
-  if str:find("[\128-\255]") then
-    for ch in str:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
-      local c, b = 0, ch:byte(1)
-      if b < 0x80 then c = b
-      elseif b < 0xE0 then c = (b % 0x20) * 0x40 + (ch:byte(2) or 0) % 0x40
-      elseif b < 0xF0 then c = ((b % 0x10) * 0x40 + (ch:byte(2) or 0) % 0x40) * 0x40 + (ch:byte(3) or 0) % 0x40
-      else c = 0x1F000 end                             -- 4-byte = astral plane: treat as emoji (dropped)
       n = n + 1; out[n] = drop_cp(c) and " " or ch
     end
   else out[1] = str end
@@ -40,8 +27,13 @@ local function text_w(txt, size, w, h)
   return tw
 end
 local function marquee_run(on)
+  local dt = marquee.fast and 1 / 60 or 1 / 25            -- 1.4.4: portrait ticker runs per frame (60 Hz)
+  if on and marquee.timer and marquee.dt ~= dt then marquee.timer:kill(); marquee.timer = nil end
   if on and not marquee.timer then
-    marquee.timer = mp.add_periodic_timer(1 / 25, function() if not remfx.timer then want() end end)
+    marquee.dt = dt
+    marquee.timer = mp.add_periodic_timer(dt, function()
+      if marquee.fast then render() elseif not remfx.timer then want() end
+    end)
   elseif not on and marquee.timer then
     marquee.timer:kill(); marquee.timer = nil
   end
@@ -157,10 +149,15 @@ local function draw_title(ass, p, w, h)
   if marquee.key ~= txt then marquee.key = txt; marquee.t0 = mp.get_time() end
   local loop = txt .. GAP
   local lw = math.max(1, text_w(loop, T.fs, w, h))
+  local port = p.FS and h > w
+  if port and not loop:find("[\128-\255]") then          -- 1.4.4 portrait: exact mono loop width, so the wrap never jumps
+    lw = math.max(1, tick_adv(T.fs, w, h) * #loop)
+  end
   local reps = math.floor(slot / lw) + 2                  -- enough copies to cover the slot + one wrap
   local off = ((mp.get_time() - marquee.t0) * SPEED) % lw
-  local x = math.floor(T.x0 - off)
+  local x = port and (T.x0 - off) or math.floor(T.x0 - off)   -- portrait: sub-pixel glide, no whole-pixel steps
   soft_ticker(ass, x, T, string.rep(loop, reps), tw, #txt, w, h)
+  marquee.fast = port
   marquee_run(state.visible)
 end
 
@@ -203,7 +200,7 @@ local function lbl_t(t, long)
   if long then return string.format("%d:%02d", math.floor(t / 3600), math.floor(t / 60) % 60) end
   return string.format("%02d:%02d", math.floor(t / 60), t % 60)
 end
-local function ptr_box(ass, x, y, side_, txt, size, col, bw, bh, mode, tcol)   -- tcol: readout colour (default white)
+local function ptr_box(ass, x, y, side_, txt, size, col, bw, bh, mode, tcol, font)   -- tcol: readout colour; font: optional 7-seg
   -- boxed readout with a pointer notch: side_ = 1 notch on the left (box to the right), -1 mirrored
   -- mode: nil normal | "hot" (hover / drag: thicker frame + up/down chevrons) | "ghost" (value under the cursor)
   local x0 = side_ > 0 and x + math.floor(bh * 0.35) or x - math.floor(bh * 0.35) - bw
@@ -222,7 +219,7 @@ local function ptr_box(ass, x, y, side_, txt, size, col, bw, bh, mode, tcol)   -
       tri(d, cx - k, yb, cx, yb + k, cx + k, yb)
     end)
   end
-  mtext(ass, x0 + bw / 2, y, size, tcol or "FFFFFF", ghost and 0x70 or 0x00, txt, 5, "\\fsp1")
+  mtext(ass, x0 + bw / 2, y, size, tcol or "FFFFFF", ghost and 0x70 or 0x00, txt, 5, "\\fsp1", font)
   return x0
 end
 function remfx.cur(pos)       -- time-pos interpolated between frames while playing
@@ -239,11 +236,51 @@ local function tms(t, size, dim, prefix)
   local i = math.floor(t)
   local main = i >= 3600 and string.format("%d:%02d:%02d", math.floor(i / 3600), math.floor(i / 60) % 60, i % 60)
     or string.format("%02d:%02d", math.floor(i / 60), i % 60)
-  main = (prefix or "") .. main
   local ms = string.format(".%03d", math.min(999, math.floor((t - i) * 1000)))
   local small = math.floor(size * 0.72 + 0.5)
-  return main .. string.format("{\\fs%d%s}", small, dim and ("\\1a&H" .. a(dim) .. "&") or "") .. ms,
-    #main + 4 * 0.72
+  -- digits in DSEG7; prefix (T- / + / -) stays in the face already set by mtext / ptr_box
+  local led = string.format("{\\fn%s}", sysvol.LED)
+  return (prefix or "") .. led .. main .. string.format("{\\fs%d%s}", small, dim and ("\\1a&H" .. a(dim) .. "&") or "") .. ms,
+    #(prefix or "") + #main + 4 * 0.72
+end
+function sysvol.led(s)   -- wrap a digits-only string (times, clocks) in the 7-seg face
+  return string.format("{\\fn%s}", sysvol.LED) .. (s or "")
+end
+function sysvol.tms_w(t, size, prefix)   -- pixel width of a tms() string as ptr_box draws it (\fsp1)
+  -- DSEG7 Classic: digits 0.816 em, colon 0.20 em, period ~0 advance; prefix is JetBrains / iA Writer Mono at 0.60 em
+  t = math.max(0, t or 0)
+  local i = math.floor(t)
+  local main = i >= 3600 and string.format("%d:%02d:%02d", math.floor(i / 3600), math.floor(i / 60) % 60, i % 60)
+    or string.format("%02d:%02d", math.floor(i / 60), i % 60)
+  local small = math.floor(size * 0.72 + 0.5)
+  local w, pre = 0, prefix or ""
+  for n = 1, #pre do w = w + size * 0.60 end
+  for n = 1, #main do
+    local c = main:sub(n, n)
+    w = w + (c == ":" and size * 0.20 or size * 0.816)
+  end
+  w = w + 3 * small * 0.816                          -- ".NNN": period has no advance
+  w = w + math.max(0, #pre + #main + 4 - 1)          -- \fsp1 between glyphs
+  return w
+end
+function sysvol.led_px(s, size)   -- DSEG7 run at size with \\fsp1 (colon 0.20 em, period ~0, digits 0.816)
+  s = s or ""
+  local w = 0
+  for n = 1, #s do
+    local c = s:sub(n, n)
+    if c == "." then
+    elseif c == ":" then w = w + size * 0.20
+    else w = w + size * 0.816 end
+  end
+  return w + math.max(0, #s - 1)
+end
+function sysvol.tms_prefix_px(prefix, size)   -- mono prefix (T- / + / -) at size with \\fsp1
+  prefix = prefix or ""
+  return #prefix * size * 0.60 + math.max(0, #prefix - 1)
+end
+function sysvol.rem_ptr_w(t, size, fs)  -- REM pointer / ghost: widen to measured 7-seg + pad; never thinner than the original
+  local pad = math.max(6, math.floor(size * 0.28 + 0.5))
+  return math.max(math.floor(fs * 6.6), math.floor(sysvol.tms_w(t, size, "T-") + 2 * pad + 0.5))
 end
 remfx.tms = tms
 -- END RAMP: end-of-video escalation. Each threshold = min(abs seconds, pct x duration) remaining, so a
@@ -391,9 +428,9 @@ local function draw_fs(ass, p, b, w, h, pos, dur)
   -- 3. VOL tape (left, airspeed style): drag / click sets volume
   local vr = b.vtape
   if vr then
-    local vol, muted = mp.get_property_number("volume") or 0, mp.get_property_bool("mute")
+    local vol, muted = sysvol.shown or 0, sysvol.muted_hud()
     local VC = muted and RUST or ACCENT
-    local HI = 80                                        -- upper zone 80-100: muted amber, like a gauge's caution arc
+    local HI = 80                                        -- upper zone 80-100: muted amber, like a gauge caution arc
     local PC = muted and RUST or (vol > HI and AMBER or ACCENT)   -- pointer box: amber above 80 (rust stays mute)
     local bx = vr.x + vr.w                               -- baseline on the inner edge
     local y1, y0 = vr.y + vr.h, vr.y
@@ -416,6 +453,21 @@ local function draw_fs(ass, p, b, w, h, pos, dur)
     shape(ass, AMBER, 0x30, function(d)                  -- caution zone: amber ticks + thin band on the column edge
       vticks(HI, 100)(d); d:rect_cw(bx - 2, vy(100), bx, vy(HI))
     end)
+    do                                                   -- 1% minors: shorter + dimmer than 5% ticks, same color family
+      local ml = math.max(2, math.floor(vr.w * 0.12))
+      local function minors(lo, hi)
+        return function(d)
+          for v = lo, hi do
+            if v % 5 ~= 0 then
+              local y = vy(v)
+              d:rect_cw(bx - ml, y, bx, y + 2)
+            end
+          end
+        end
+      end
+      shape(ass, "FFFFFF", 0xB8, minors(0, HI - 1))
+      shape(ass, AMBER, 0x88, minors(HI, 100))
+    end
     if muted then
       shape(ass, VC, 0x40, function(d) d:rect_cw(bx - 4, vy(vol), bx, y1) end)
     else
@@ -433,10 +485,11 @@ local function draw_fs(ass, p, b, w, h, pos, dur)
       local gy = math.max(y0, math.min(y1, state.my))
       shape(ass, ACCENT, 0x50, function(d) d:rect_cw(vr.x, gy - 1, bx, gy + 1) end)
       ptr_box(ass, bx + 2, gy, 1, string.format("%03d", math.floor(clamp01((y1 - gy) / vr.h) * 100 + 0.5)),
-        math.floor(fs * 1.0), ACCENT, math.floor(fs * 3.0), math.floor(fs * 1.3), "ghost")
+        math.floor(fs * 1.0), ACCENT, math.floor(fs * 3.0), math.floor(fs * 1.3), "ghost", nil, sysvol.LED)
     end
     ptr_box(ass, bx + 2, vy(vol), 1, muted and "MUT" or string.format("%03d", math.floor(vol + 0.5)),
-      math.floor(fs * 1.15), PC, math.floor(fs * 3.0), pbh, vhot and "hot" or nil, PC == AMBER and AMBER or nil)
+      math.floor(fs * 1.15), PC, math.floor(fs * 3.0), pbh, vhot and "hot" or nil, PC == AMBER and AMBER or nil,
+      muted and nil or sysvol.LED)
   end
   -- 4. REM tape (right, altitude style): COUNTDOWN. Remaining time is the altitude: the pointer
   -- descends to T-00:00 at the bottom; labels are remaining time. Drag / click seeks to dur - rem.
@@ -479,3 +532,33 @@ local function draw_fs(ass, p, b, w, h, pos, dur)
     if #past > 0 then shape(ass, ACCENT, 0x20, function(d) for _, k in ipairs(past) do d:rect_cw(bx, k[1], bx + k[2], k[1] + 2) end end) end
     shape(ass, LC, 0x00, function(d) d:rect_cw(bx, ny, bx + 4, y1) end)                 -- watched bar
     shape(ass, ALERT, paused and 0x60 or 0x00, function(d) d:rect_cw(tr.x + tr.w - math.floor(fs * 4.6), y0 - math.floor(fs * 1.35),
+      tr.x + tr.w - math.floor(fs * 4.0), y0 - math.floor(fs * 0.75)) end)            -- square ON AIR lamp
+    mtext(ass, tr.x + tr.w, y0 - math.floor(fs * 1.0), math.floor(fs * 0.85), LC, 0x00, paused and "HOLD" or "LIVE", 6, "\\fsp3")
+    local ld = remfx.live_dur
+    local foot, boxt
+    if ld and ld > 0 then                                              -- DVR stream: box = behind the live edge
+      boxt = tms(math.max(0, ld - abs), math.floor(fs * 1.15), 0x50, "-")
+      foot = "WATCH " .. sysvol.led(dtime(cur))
+    else                                                               -- no DVR: box = watch time
+      boxt = tms(cur, math.floor(fs * 1.15), 0x50, "+")
+      foot = string.format("BUF %02ds", math.floor(mp.get_property_number("demuxer-cache-duration") or 0))
+    end
+    mtext(ass, tr.x + tr.w, y1 + math.floor(fs * 1.1), lf, "FFFFFF", 0x60, foot, 6, "\\fsp2")
+    ptr_box(ass, bx - 2, ny, -1, boxt, math.floor(fs * 1.15), LC,
+      math.floor(fs * 6.6), math.floor(fs * 1.6), thot and "hot" or nil)
+  elseif tr then
+    local bx = tr.x
+    local y1, y0 = tr.y + tr.h, tr.y
+    local function ry_(rem) return math.floor(y1 - math.max(0, math.min(1, rem / dur)) * tr.h) end
+    local thot = state.hot == "ttape" or state.vdrag == "ttape"
+    local cur = (state.vdrag == "ttape" and state.seek_tgt) or remfx.cur(pos)
+    local rem = math.max(0, dur - cur)
+    local _, cd = remfx.state(pos, dur)
+    local RC, RS = cd.vcol or ACCENT, cd.scol or cd.vcol or ACCENT   -- RC breathes, RS steady
+    if thot and tr.grab then
+      local gr = tr.grab
+      shape(ass, ACCENT, 0x70, function(d) outline(d, gr.x, gr.y, gr.w, gr.h, 1) end)
+      shape(ass, ACCENT, 0x10, function(d) ticks(d, gr.x, gr.y, gr.w, gr.h, 2, math.floor(fs * 0.8)) end)
+    end
+    shape(ass, INK, 0x90, function(d) d:rect_cw(bx, y0 - math.floor(fs * 1.7), tr.x + tr.w + math.floor(lf * 0.6), y1 + math.floor(fs * 1.8)) end)
+    shape(ass, thot and ACCENT or "FFFFFF", thot and 0x00 or 0x90, function(d) d:rect_cw(bx, y0, bx + (thot and 2 or 1), y1) end)

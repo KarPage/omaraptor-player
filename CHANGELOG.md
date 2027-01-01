@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.6 (installed version, with the later skins)
+
+- The installed player: pinned launch by default, volume keys drive the HUD volume roll, and HLS streams are preferred when a site offers them.
+- Skins: F-22 stays the default. 300ZX and Golf II are included, with the skin switcher and `omaraptor skin`.
+- Skin fonts (Chakra Petch, VT323, DSEG7) and the volume click are installed with the player.
+- The window rule hides the Hyprland title bar on OmaRaptor windows.
+
 ## 1.0.4 (2026-11-07)
 
 - The window opens unpinned. It stays on the workspace where it opened and floats over the tiles there. PIN (the tile or `p`) pins it on every workspace, on top, and keeps the frame up. The tile lights jade while that is on. Fullscreen works pinned and unpinned (`allow_pin_fullscreen` stays on). `omaraptor pin [on|off|toggle|query]` is the same switch.

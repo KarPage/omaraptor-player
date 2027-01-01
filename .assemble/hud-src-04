@@ -1,33 +1,3 @@
-      tr.x + tr.w - math.floor(fs * 4.0), y0 - math.floor(fs * 0.75)) end)            -- square ON AIR lamp
-    mtext(ass, tr.x + tr.w, y0 - math.floor(fs * 1.0), math.floor(fs * 0.85), LC, 0x00, paused and "HOLD" or "LIVE", 6, "\\fsp3")
-    local ld = remfx.live_dur
-    local foot, boxt
-    if ld and ld > 0 then                                              -- DVR stream: box = behind the live edge
-      boxt = tms(math.max(0, ld - abs), math.floor(fs * 1.15), 0x50, "-")
-      foot = "WATCH " .. dtime(cur)
-    else                                                               -- no DVR: box = watch time
-      boxt = tms(cur, math.floor(fs * 1.15), 0x50, "+")
-      foot = string.format("BUF %02ds", math.floor(mp.get_property_number("demuxer-cache-duration") or 0))
-    end
-    mtext(ass, tr.x + tr.w, y1 + math.floor(fs * 1.1), lf, "FFFFFF", 0x60, foot, 6, "\\fsp2")
-    ptr_box(ass, bx - 2, ny, -1, boxt, math.floor(fs * 1.15), LC,
-      math.floor(fs * 6.6), math.floor(fs * 1.6), thot and "hot" or nil)
-  elseif tr then
-    local bx = tr.x
-    local y1, y0 = tr.y + tr.h, tr.y
-    local function ry_(rem) return math.floor(y1 - math.max(0, math.min(1, rem / dur)) * tr.h) end
-    local thot = state.hot == "ttape" or state.vdrag == "ttape"
-    local cur = (state.vdrag == "ttape" and state.seek_tgt) or remfx.cur(pos)
-    local rem = math.max(0, dur - cur)
-    local _, cd = remfx.state(pos, dur)
-    local RC, RS = cd.vcol or ACCENT, cd.scol or cd.vcol or ACCENT   -- RC breathes, RS steady
-    if thot and tr.grab then
-      local gr = tr.grab
-      shape(ass, ACCENT, 0x70, function(d) outline(d, gr.x, gr.y, gr.w, gr.h, 1) end)
-      shape(ass, ACCENT, 0x10, function(d) ticks(d, gr.x, gr.y, gr.w, gr.h, 2, math.floor(fs * 0.8)) end)
-    end
-    shape(ass, INK, 0x90, function(d) d:rect_cw(bx, y0 - math.floor(fs * 1.7), tr.x + tr.w + math.floor(lf * 0.6), y1 + math.floor(fs * 1.8)) end)
-    shape(ass, thot and ACCENT or "FFFFFF", thot and 0x00 or 0x90, function(d) d:rect_cw(bx, y0, bx + (thot and 2 or 1), y1) end)
     local NICE = { 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 18000 }
     local sd = tr.h > 0 and scale.dur(dur)
     local M = sd and scale.major(NICE, function(v) return (dur / v) * fs * 2.4 <= tr.h end, dur * fs * 2.4 / tr.h)
@@ -48,19 +18,53 @@
     end
     if ngone > 0 then shape(ass, "FFFFFF", 0xA0, function(d) for _, k in ipairs(marks) do if k[3] > rem then d:rect_cw(bx, k[1], bx + k[2], k[1] + 2) end end end) end
     if nleft > 0 then shape(ass, RS, 0x20, function(d) for _, k in ipairs(marks) do if k[3] <= rem then d:rect_cw(bx, k[1], bx + k[2], k[1] + 2) end end end) end
+    do                                                   -- minors between existing major/mid ticks (VOL 1% style)
+      if M and M > 0 and dur and dur > 0 and tr.h > 0 then
+        local mid = M / 2
+        local ms
+        if M <= 10 then                                   -- ~1 min span: 1 s marks
+          ms = 1
+        elseif mid >= 3 and mid % 3 == 0 then             -- ~4 minors between majors, aligned with the mid tick
+          ms = mid / 3
+        elseif mid >= 2 then
+          ms = mid / (mid % 2 == 0 and 2 or 1)
+          if ms == mid then ms = nil end                  -- would only repeat the mid tick
+        end
+        if ms and ms > 0 and dur / ms <= scale.TICK_MAX then
+          local ml = math.max(2, math.floor(tr.w * 0.12))
+          local n = math.floor(dur / ms + 1e-9)
+          local function skip(r)
+            return math.abs(r / mid - math.floor(r / mid + 0.5)) <= 1e-6
+          end
+          local function paint(pred)
+            return function(d)
+              for i = 1, n - 1 do
+                local r = i * ms
+                if not skip(r) and pred(r) then
+                  local y = ry_(r)
+                  d:rect_cw(bx, y, bx + ml, y + 2)
+                end
+              end
+            end
+          end
+          shape(ass, "FFFFFF", 0xD0, paint(function(r) return r > rem end))
+          shape(ass, RS, 0x90, paint(function(r) return r <= rem end))
+        end
+      end
+    end
     shape(ass, RS, 0x00, function(d) d:rect_cw(bx, ry_(rem), bx + 4, y1) end)          -- remaining "fuel" bar
     mtext(ass, tr.x + tr.w, y0 - math.floor(fs * 1.0), math.floor(fs * 0.85), RC, 0x00, "REM T-", 6, "\\fsp3")
-    mtext(ass, tr.x + tr.w, y1 + math.floor(fs * 1.1), lf, "FFFFFF", 0x60, "DUR " .. dtime(dur), 6, "\\fsp2")
+    mtext(ass, tr.x + tr.w, y1 + math.floor(fs * 1.1), lf, "FFFFFF", 0x60, "DUR " .. sysvol.led(dtime(dur)), 6, "\\fsp2")
     local pbh = math.floor(fs * 1.6)
     if thot and not state.vdrag and state.my and math.abs(state.my - ry_(rem)) > pbh * 0.6 then
       local gy = math.max(y0, math.min(y1, state.my))
       local grem = clamp01((y1 - gy) / tr.h) * dur
       shape(ass, ACCENT, 0x50, function(d) d:rect_cw(bx, gy - 1, tr.x + tr.w, gy + 1) end)
       ptr_box(ass, bx - 2, gy, -1, (tms(grem, math.floor(fs * 1.0), 0x50, "T-")), math.floor(fs * 1.0), ACCENT,
-        math.floor(fs * 6.6), math.floor(fs * 1.3), "ghost")
+        sysvol.rem_ptr_w(grem, math.floor(fs * 1.0), fs), math.floor(fs * 1.3), "ghost")
     end
     ptr_box(ass, bx - 2, ry_(rem), -1, (tms(rem, math.floor(fs * 1.15), 0x50, "T-")), math.floor(fs * 1.15), RC,
-      math.floor(fs * 6.6), pbh, thot and "hot" or nil)
+      sysvol.rem_ptr_w(rem, math.floor(fs * 1.15), fs), pbh, thot and "hot" or nil)
   end
 end
 local function draw_fpm(ass, w, h, u, FS)        -- targeting scope: play / pause acknowledgement
@@ -184,7 +188,7 @@ local function draw_fpm(ass, w, h, u, FS)        -- targeting scope: play / paus
     math.max(1, math.floor(big * 0.05)), SA(0x90), ACCENT, A(0x40), A(0x00), word))
   local rem = math.max(0, (mp.get_property_number("duration") or 0) - (remfx.cur(mp.get_property_number("time-pos")) or 0))
   local ti = math.floor(rem)
-  local data = string.format("T-%02d:%02d", math.floor(ti / 60), ti % 60)
+  local data = "T-" .. sysvol.led(string.format("%02d:%02d", math.floor(ti / 60), ti % 60))
   local dy = cy - R - math.floor(S * 0.05)
   local tsh = string.format("\\bord%d\\blur%d\\3c&H000000&\\3a&H%02X&", math.max(1, math.floor(small * 0.12)), math.max(2, math.floor(small * 0.2)), SA(0x88))
   mtext(ass, cx - R, dy, small, ACCENT, A(0x00), data, 1, "\\fsp2" .. tsh)
@@ -292,29 +296,105 @@ local function draw_f22(ass, p, b, w, h, pos, dur, st)
     end)
     -- quiet info line: muted amber labels, brighter amber values, faint amber glow (same events)
     if not hud.light and boot_ok(2) then           -- LIGHT: no info line
-    local function kv(k, v) return C(INFO_LBL, 0x18) .. k .. " " .. C(INFO_VAL, 0x00) .. v .. "   " end
+    local function kv(k, v, sp) return C(INFO_LBL, 0x18) .. k .. " " .. C(INFO_VAL, 0x00) .. v .. (sp or "   ") end
     local vh = mp.get_property_number("video-params/h")
     local fps = mp.get_property_number("container-fps") or mp.get_property_number("estimated-vf-fps")
     local codec = (mp.get_property("video-format") or "--"):upper()
-    local line = kv("CH", channel()) .. kv("RES", vh and (vh .. "P") or "--") ..
-      kv("FPS", fps and string.format("%d", math.floor(fps + 0.5)) or "--") .. kv("CODEC", codec)
-    mtext(ass, nv.x0, nv.dy, math.floor(fs * 0.8), INFO_VAL, 0x00, line, 4, info_glow(fs))
-    mtext(ass, nv.x1, nv.dy, math.floor(fs * 0.8), INFO_VAL, 0x00, C(INFO_LBL, 0x18) .. "LCL " .. C(INFO_VAL, 0x00) .. os.date("%H:%M"), 6, info_glow(fs))
+    local fps_s = fps and string.format("%d", math.floor(fps + 0.5)) or "--"
+    local res_s = vh and (vh .. "P") or "--"
+    local line, lcl
+    do                                              -- LCL: HH:MM + small SS, blinking colon, dim date
+      local ifs = math.floor(fs * 0.8)
+      local sfs = math.max(1, math.floor(ifs * 0.62 + 0.5))   -- 62% of HH:MM, bottom-aligned like tms .ms
+      -- compact portrait: smaller CH/RES (etc.) so the dim MM-DD date fits beside LCL; clock stays at ifs
+      local lfs = (sysvol.compact(w, h) and math.max(1, math.floor(fs * 0.70 + 0.5))) or ifs
+      local tm = os.date("*t")
+      local hh, mm, ss = string.format("%02d", tm.hour), string.format("%02d", tm.min), string.format("%02d", tm.sec)
+      local date = string.format("%02d-%02d", tm.month, tm.day)   -- MM-DD: DSEG7 hyphen is a clean minus bar
+      local colon = ":"
+      if (mp.get_time() % 1) >= 0.5 then            -- keep colon width; hide fill + glow
+        colon = "{\\1a&HFF&\\3a&HFF&}:{\\1a&H" .. a(0x00) .. "&\\3a&H60&}"
+      end
+      local clock = C(INFO_LBL, 0x18) .. "LCL " .. C(INFO_VAL, 0x00)
+        .. sysvol.led(hh .. colon .. mm) .. string.format("{\\fs%d}", sfs) .. ss
+      local clock_w = 4 * ifs * 0.62 + math.max(0, 3)
+        + sysvol.led_px(hh .. ":" .. mm, ifs) + 1 + sysvol.led_px(ss, sfs)
+      local date_w = sysvol.led_px(date, sfs)
+      local gap = math.max(8, math.floor(ifs * 0.7))
+      local navw = nv.x1 - nv.x0
+      local function vis(s) return #(s:gsub("{[^}]+}", "")) * lfs * 0.62 end
+      local function pack(drop_codec, drop_fps)
+        local s = kv("CH", channel(), sysvol.compact(w, h) and "  " or nil)
+        s = s .. kv("RES", res_s, sysvol.compact(w, h) and "  " or nil)
+        if not drop_fps then s = s .. kv("FPS", fps_s, sysvol.compact(w, h) and "  " or (drop_codec and "" or nil)) end
+        if not drop_codec then s = s .. kv("CODEC", codec, "") end
+        return s
+      end
+      -- landscape uses the original full left line (wide gaps); compact packs / drops fields
+      local left_full = sysvol.compact(w, h) and pack(false, false)
+        or (kv("CH", channel()) .. kv("RES", res_s) .. kv("FPS", fps_s) .. kv("CODEC", codec))
+      local left_min = sysvol.compact(w, h) and pack(true, true)
+        or left_full
+      local date_mode = nil                         -- "side" | "under" | nil (drop)
+      if vis(left_min) + clock_w + gap + date_w + 8 <= navw then
+        date_mode = "side"
+      else
+        local hy = nv.dy + math.floor(fs * 0.9)     -- instruments start; ticker is above this line
+        local dy0 = nv.dy + math.floor(ifs * 0.52 + 2)
+        if dy0 + sfs <= hy then date_mode = "under" end
+      end
+      local reserve = clock_w + ((date_mode == "side") and (gap + date_w) or 0)
+      local avail = navw - reserve
+      if sysvol.compact(w, h) then
+        line = pack(false, false)
+        if vis(line) > avail then line = pack(true, false) end
+        if vis(line) > avail then line = pack(true, true) end
+      else
+        line = left_full
+      end
+      if date_mode == "side" then
+        lcl = C(AMBER, 0x58) .. string.format("{\\fn%s\\fs%d}", sysvol.LED, sfs) .. date
+          .. string.format("{\\fn%s\\fs%d}", MONO, ifs) .. "  " .. clock
+      else
+        lcl = clock
+      end
+      mtext(ass, nv.x0, nv.dy, lfs, INFO_VAL, 0x00, line, 4, info_glow(fs))
+      mtext(ass, nv.x1, nv.dy, ifs, INFO_VAL, 0x00, lcl, 6, info_glow(fs))
+      if date_mode == "under" then
+        mtext(ass, nv.x1, nv.dy + math.floor(ifs * 0.52 + 2), sfs, AMBER, 0x58,
+          sysvol.led(date), 9, info_glow(fs))
+      end
+    end
     end
   end
   if not hud.light then                            -- LIGHT: no tapes, no scope / crosshair / rings
-    if p.FS and boot_ok(3) then draw_fs(ass, p, b, w, h, mp.get_property_number("time-pos"), mp.get_property_number("duration")) end
+    if p.FS and boot_ok(3) and hud.skin ~= "300zx" then draw_fs(ass, p, b, w, h, mp.get_property_number("time-pos"), mp.get_property_number("duration")) end
     if boot_ok(4) then draw_fpm(ass, w, h, p.u, p.FS) end
   end
   local nb, hb = b.new, b.help
-  mtext(ass, nb.x + nb.w / 2, nv and nv.dy or nb.y + nb.h + fs, math.floor(lf * 0.95), INFO_LBL, 0x18, "NEW", 5, info_glow(fs, 2))
-  mtext(ass, hb.x + hb.w / 2, nv and nv.dy or hb.y + hb.h + fs, math.floor(lf * 0.95), INFO_LBL, 0x18, "HELP", 5, info_glow(fs, 2))
+  do
+    local function top_lab(name, r, txt)
+      local hot = state.hot == name or (fx_k(name) or 0) > 0
+      mtext(ass, r.x + r.w / 2, nv and nv.dy or r.y + r.h + fs, math.floor(lf * 0.95), INFO_LBL, hot and 0x00 or 0x70, txt, 5, info_glow(fs, 2))
+    end
+    top_lab("new", nb, "NEW")
+    top_lab("help", hb, "HELP")
+  end
   if not b.seek then return end
   -- readout row: ELAPSED box | status | REMAIN box (airspeed / altitude style boxes with pointers)
   local ry = p.y + math.floor(p.u * 0.32 + fs * 0.95)
   local bf = math.floor(fs * 1.12)
-  local function rbox(x, an, label, val, ptr, vcol, ocol, othick, lcol, vlen)
-    local tw = math.floor((vlen or #val) * bf * 0.6 + #label * lf * 0.62 + lf * 1.8)
+  local function rbox(x, an, label, val, ptr, vcol, ocol, othick, lcol, vlen, vpx)
+    -- vpx: measured 7-seg value width (ELP / REM). Other callers keep the original mono formula.
+    local tw
+    if vpx then
+      local pad = math.max(6, math.floor(lf * 0.6))
+      local lab_w = math.floor(#label * lf * 0.62 + math.max(0, #label - 1) * 2)  -- label uses \fsp2
+      local gap = math.max(10, math.floor(lf * 1.05))                             -- clear gap between label and digits
+      tw = pad + lab_w + gap + math.floor(vpx + 0.5) + pad
+    else
+      tw = math.floor((vlen or #val) * bf * 0.6 + #label * lf * 0.62 + lf * 1.8)
+    end
     local bh = math.floor(bf * 1.45)
     local x0 = an == 4 and x or x - tw
     shape(ass, INK, 0x50, function(d) d:rect_cw(x0, ry - bh / 2, x0 + tw, ry + bh / 2) end)
@@ -334,10 +414,14 @@ local function draw_f22(ass, p, b, w, h, pos, dur, st)
     return (pre or "") .. (i >= 3600 and string.format("%d:%02d:%02d", math.floor(i / 3600), math.floor(i / 60) % 60, i % 60)
       or string.format("%02d:%02d", math.floor(i / 60), i % 60))
   end
-  local et, el
-  if hud.light then et = whole(pos); el = #et
-  else et, el = tms(remfx.cur(pos), bf, 0x60) end        -- 07:59.482, ms smaller + dimmer
-  local ebx, ebw = rbox(p.cx0, 4, "ELP", et, 1, ACCENT, nil, nil, ACCENT, el)
+  local et, el, evw
+  if hud.light then
+    et = sysvol.led(whole(pos)); el = #whole(pos)
+    evw = sysvol.led_px(whole(pos), bf)
+  else
+    et, el = tms(remfx.cur(pos), bf, 0x60); evw = sysvol.tms_w(remfx.cur(pos), bf, "")
+  end
+  local ebx, ebw = rbox(p.cx0, 4, "ELP", et, 1, ACCENT, nil, nil, ACCENT, el, evw)
   if not hud.light and boot_ok(3) then  -- HDG 127° · 35 %: the run as a heading (matches the compass row on the tape) + percent
     local fr = (pos and dur and dur > 0) and math.max(0, math.min(1, pos / dur)) or 0
     local hf = math.floor(bf * 0.82)
@@ -362,10 +446,14 @@ local function draw_f22(ass, p, b, w, h, pos, dur, st)
     x0, rw0 = rbox(p.cx1, 6, "SIG", "● LIVE", -1, blink, blink, 2, ACCENT, 6)
     cd.frm = nil
   else
-    local rt, rl
-    if hud.light then rt = whole(cd.rem, "T-"); rl = #rt
-    else rt, rl = tms(cd.rem, bf, nil, "T-") end           -- ms smaller, same colour, running fast
-    x0, rw0 = rbox(p.cx1, 6, cd.label, rt, -1, cd.vcol, cd.ocol, cd.othick, cd.vcol, rl)
+    local rt, rl, rvw
+    if hud.light then
+      rt = "T-" .. sysvol.led(whole(cd.rem)); rl = #"T-" + #whole(cd.rem)
+      rvw = sysvol.tms_prefix_px("T-", bf) + sysvol.led_px(whole(cd.rem), bf)
+    else
+      rt, rl = tms(cd.rem, bf, nil, "T-"); rvw = sysvol.tms_w(cd.rem, bf, "T-")
+    end
+    x0, rw0 = rbox(p.cx1, 6, cd.label, rt, -1, cd.vcol, cd.ocol, cd.othick, cd.vcol, rl, rvw)
   end
   p.remx, p.remy = x0 + rw0, ry - math.floor(bf * 1.45) / 2   -- the seek key hint sits just above it
   -- NEXT card: in the final ramp stage, and only when there really is a next item (no LOOP / END card)
@@ -401,18 +489,42 @@ local function draw_f22(ass, p, b, w, h, pos, dur, st)
     local th3 = math.floor(tf * 1.6) + ((nxt and nxt ~= "") and math.floor(nf * 1.35) or 0)
     local bh0 = math.floor(bf * 1.45)
     local bx, by = math.floor(p.cx1 - tw), math.floor(ry - bh0 / 2 - th3 - math.max(4, p.u * 0.18))
+    do                                                      -- portrait cockpit: slide left into the well beside the T- box, above REM, clear of DUR
+      local tb = b.ttape
+      if p.FS and tb then
+        local gap = math.max(8, math.floor(p.u * 0.22))
+        local pbh = math.floor(fs * 1.6)
+        local rem_now = math.max(0, (dur or 0) - (pos or 0))
+        local rem_w = sysvol.rem_ptr_w(dur or rem_now, math.floor(fs * 1.15), fs)
+        local tbox_left = tb.x - 2 - math.floor(pbh * 0.35) - rem_w
+        local vt = b.vtape
+        local well_left = math.floor(((vt and (vt.x + vt.w)) or (p.cx0 or 0)) + gap)
+        local well_right = math.floor(math.min(p.cx1 or tb.x, tbox_left) - gap)
+        if well_right < well_left + 40 then
+          well_left = math.floor((p.cx0 or 0) + gap)
+          well_right = math.floor((p.cx1 or tb.x) - gap)
+        end
+        if tw > well_right - well_left and well_right > well_left then
+          tw = well_right - well_left
+        end
+        if well_right > well_left then
+          bx = math.floor(well_right - tw)
+          if bx < well_left then bx = well_left end
+        end
+      end
+    end
     local br = { x = bx, y = by, w = tw, h = th3 }
     ibox(ass, br, false, ALERT)
     shape(ass, cd.ocol or ALERT, 0x00, function(d) outline(d, bx, by, tw, th3, 1) end)   -- frame breathes with REM
     local ly0 = by + math.floor(tf * 0.85)
     mtext(ass, bx + math.floor(tf * 0.7), ly0, tf, "FFFFFF", 0x30, head ..
-      "{\\b1}" .. C(ALERT, 0x00) .. num .. "{\\b0}" .. C(ALERT, 0x50) .. tail, 4, "\\fsp1")
+      "{\\b1}" .. C(ALERT, 0x00) .. sysvol.led(num) .. "{\\b0}" .. C(ALERT, 0x50) .. sysvol.led(string.format(".%d", tenth)) .. "s", 4, "\\fsp1")
     if nxt and nxt ~= "" then
       mtext(ass, bx + math.floor(tf * 0.7), by + th3 - math.floor(nf * 0.95), nf, "FFFFFF", 0x60, nxt, 4)
     end
     end
   end
-  if cd.frm and not hud.light then   -- secondary fast row: frame counter (estimated-frame-number / -count)
+  if cd.frm and not hud.light and not sysvol.compact(w, h) then   -- hidden in portrait: collides with PLAYING
     mtext(ass, x0 - math.floor(lf * 0.9), ry, math.floor(lf * 0.92), cd.ocol or "FFFFFF", cd.ocol and 0x30 or 0x60, cd.frm, 6, "\\fsp1")
   end
   mtext(ass, math.floor((p.cx0 + p.cx1) / 2), ry, math.floor(fs * 0.9), st == "PAUSED" and AMBER or ACCENT, 0x00,
@@ -423,7 +535,7 @@ local function draw_f22(ass, p, b, w, h, pos, dur, st)
     if f < 13 then return end
     mtext(ass, x, p.laby, f, "FFFFFF", 0x40, txt, 8, "\\fsp1")
   end
-  local vol, muted = mp.get_property_number("volume") or 0, mp.get_property_bool("mute")
+  local vol, muted = (ytvol and ytvol.shown) or 0, (ytvol and ytvol.muted_hud and ytvol.muted_hud()) or false
   if b.vol and not p.hero then
     local f = math.floor(fs * 0.78)
     if f >= 13 and muted then mtext(ass, b.vol.x + b.vol.w / 2, p.laby, f, RUST, 0x00, "MUTE", 8, "\\fsp1")
@@ -431,10 +543,3 @@ local function draw_f22(ass, p, b, w, h, pos, dur, st)
   end
   if p.rgrp then                                 -- plate behind the key row (words live on the keys)
     ibox(ass, p.rgrp, false, ACCENT)
-    local capfs = math.floor(fs * 0.78)
-    if capfs < 13 then capfs = 0 end
-    -- only when a key is too short for its own 13px word
-    if capfs > 0 and b.pin and b.pin.h < 28 and (b.pin.y + b.pin.h + capfs) < (p.rgrp.y + p.rgrp.h - 1) then
-      local cy2 = p.rgrp.y + p.rgrp.h - math.max(4, p.rgrp.ip)
-      local function cap(x, txt) mtext(ass, x, cy2, capfs, "FFFFFF", 0x40, txt, 5, "\\fsp1") end
-      if b.smaller and b.larger then

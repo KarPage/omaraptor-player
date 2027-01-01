@@ -46,6 +46,16 @@ elif ! grep -q '^night=' "$opts"; then
 fi
 cp "$SRC/VERSION" "$CFG/omaraptor/.installed-version"
 
+# Skins, their fonts, and the volume click, as installed on the author's machine.
+# Existing files are backed up first. A running player is not stopped.
+if [[ -d $SRC/config/skins ]]; then
+  while IFS= read -r -d '' f; do
+    rel=${f#"$SRC/config/"}
+    put "$f" "$CFG/omaraptor/$rel" 644
+  done < <(find "$SRC/config/skins" "$SRC/config/fonts" "$SRC/config/sounds" -type f -print0)
+  [[ -f $SRC/config/DSEG-LICENSE.txt ]] && put "$SRC/config/DSEG-LICENSE.txt" "$CFG/omaraptor/DSEG-LICENSE.txt" 644
+fi
+
 # Hyprland: window rules + key binds live in their own file, loaded by one line.
 put "$SRC/hypr/omaraptor.lua" "$HYPR/omaraptor.lua" 644
 if [[ -f $HYPR/hyprland.lua ]]; then

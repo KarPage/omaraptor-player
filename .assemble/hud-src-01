@@ -18,6 +18,7 @@
 --   size=1.0         overall scale
 --   pin=no           yes starts pinned on every workspace (P / the PIN tile toggles it)
 --   night=off        off | dim | dimmer (n / the NIGHT tile). The last level is written back.
+--   volume_click=yes soft click on each volume-roll step (no = silent).
 --
 -- Script messages (input.conf / IPC):
 --   script-message omaraptor-hud flash [label]
@@ -58,11 +59,41 @@ end
 local utils = require "mp.utils"
 
 local opts = { position = "bottom", timeout = 7, accent = "2EE6A6", size = 1.0, prompt = false, style = "f22", title = "top", eq = true,
-  light_mode = false, pin = false, night = "off" }   -- pin=yes: start pinned on every workspace; night=off|dim|dimmer; light_mode=yes: HUD LIGHT
+  light_mode = false, pin = false, night = "off", volume_click = true, skin = "f22" }   -- pin=yes; night=off|dim|dimmer; light_mode=yes; volume_click=yes|no; skin=f22|300zx
 mp_opts.read_options(opts, "omaraptor-hud")
-local hud = { light = opts.light_mode and true or false, pin = opts.pin and true or false, dead = false }
+local hud = { light = opts.light_mode and true or false, pin = opts.pin and true or false, dead = false,
+  skin = "f22", zx = nil, skin_set = nil }   -- skin: f22 (default, pixel-identical) or 300zx
+function hud.active_mod()
+  if hud.skin == "300zx" then return hud.zx end
+  if hud.skin == "golf2" then return hud.g2 end
+end
+function hud.module_skin()
+  return hud.skin == "300zx" or hud.skin == "golf2"
+end
 hud.night = ({ dim = 1, ["1"] = 1, dimmer = 2, ["2"] = 2 })[tostring(opts.night or "off"):lower()] or 0
 local function boot_ok(k) return not hud.boot or mp.get_time() - hud.boot >= k * 0.1 end   -- COMBAT power-on stagger
+-- System (PipeWire) volume. One table: this chunk is close to Lua's 200-local limit.
+-- PREVIEW split volume: left VOL tape + knob/keyboard = PipeWire (sysvol).
+-- Bottom deck slider, VOL readout, wheel and player volume keys = mpv/YouTube (ytvol), reset to 100 on launch.
+local sysvol = {
+  vol = 0, muted = false, shown = 0, target = 0,
+  anim = nil, poll = nil, last_click = 0,
+  LED = "DSEG7 Classic", click_gap = 0.05, step_dt = 0.016,
+}
+local ytvol = { vol = 100, muted = false, shown = 100, target = 100, anim = nil, last_click = 0 }
+function sysvol.compact(w, h)                    -- portrait only: landscape stays pixel-identical
+  if not w or not h then
+    local d = mp.get_property_native("osd-dimensions")
+    w, h = d and d.w, d and d.h
+  end
+  return w and h and w > 0 and h > w
+end
+function sysvol.muted_hud()
+  return sysvol.muted
+end
+function ytvol.muted_hud()
+  return ytvol.muted or mp.get_property_bool("mute")
+end
 
 local SECTION = "omaraptor-hud-input"
 local HELP_SECTION = "omaraptor-hud-help"    -- the "?" button (one mouse area per section)
@@ -221,7 +252,7 @@ local function fx_k(name)
 end
 
 local function layout(w, h)
-  local FSM = style == "f22" and mp.get_property_bool("fullscreen")   -- fullscreen cockpit
+  local FSM = style == "f22" and (mp.get_property_bool("fullscreen") or sysvol.force_fs)   -- fullscreen cockpit (force_fs: preview shots)
   local u = math.floor(math.max(20, math.min(38, h * 0.075)) * opts.size + 0.5)  -- button square
   if FSM then u = math.floor(math.max(38, math.min(88, h * 0.042)) * opts.size + 0.5) end  -- ~2x, resolution-aware
   local g = math.max(4, math.floor(u * 0.22 + 0.5))
@@ -230,17 +261,27 @@ local function layout(w, h)
   local st = math.max(2, math.floor(u * 0.07 + 0.5))                               -- seek line
   local bottom = math.max(20, math.floor(h * (FSM and 0.055 or 0.04)))   -- safe margins
   local side = math.max(20, math.floor(w * (FSM and 0.045 or 0.03)))
-  local cs = math.floor(u * 0.9)
+  local cs_row = math.floor(u * 0.9)                        -- pre-shrink row height: ticker / data line keep this spacing
+  local cs = cs_row
+  if FSM then cs = math.max(22, math.floor(u * 0.72)) end  -- compact + / ? / NIGHT in fullscreen + portrait cockpit
+  local port = FSM and h > w                                 -- 1.4.4: portrait cockpit only (ASUS)
+  if port then cs = math.max(18, math.floor(u * 0.5)) end    -- smaller + / ?: the title ticker gets the width
+  local cy_off = FSM and math.floor((cs_row - cs) / 2) or 0 -- center the smaller buttons in the original row
   local b = {}
-  b.new = { x = side, y = bottom, w = cs, h = cs }
-  b.help = { x = w - side - cs, y = bottom, w = cs, h = cs }
-  local nw = cs
-  if w >= 1100 then nw = math.floor(cs * 4.2)
+  b.new = { x = side, y = bottom + cy_off, w = cs, h = cs }
+  b.help = { x = w - side - cs, y = bottom + cy_off, w = cs, h = cs }
+  local nw, nh = cs, cs
+  if FSM then
+    nh = math.max(22, math.floor(cs * 0.90 + 0.5))        -- a little smaller than + / ?; width still >= 3h so NIGHT+DIM stays
+    nw = math.max(nh, math.floor(nh * 3.15))
+    if port then nh = cs; nw = math.floor(cs * 1.9) end    -- 1.4.4 portrait: compact OFF / DIM / DIM+ key
+  elseif w >= 1100 then nw = math.floor(cs * 4.2)
   elseif w >= 520 then nw = math.max(96, math.floor(cs * 4.8)) end
-  if nw < cs then nw = cs end
+  if nw < nh then nw = nh end
   local nx = b.help.x - math.max(4, g) - nw
   if nx >= b.new.x + cs + math.max(4, g) then
-    b.night = { x = nx, y = b.help.y, w = nw, h = cs }
+    local ny = b.help.y + math.floor((cs - nh) / 2)        -- keep the pill centered in the + / ? row
+    b.night = { x = nx, y = ny, w = nw, h = nh }
   end
   local p = { u = u, g = g, fs = fs, t = t, st = st, x = 0, y = 0, w = 0, h = 0, FS = FSM, side = side, bottom = bottom }
   if idle_empty_now() then return p, b end          -- empty "new" window: corner buttons only
@@ -265,6 +306,7 @@ local function layout(w, h)
   b.play = { x = px, y = by, w = P, h = P }
   b.back = { x = px - tg - T, y = math.floor(cy - T / 2), w = T, h = T }
   b.fwd = { x = px + P + tg, y = math.floor(cy - T / 2), w = T, h = T }
+  local back0, fwd0 = b.back, b.fwd              -- split below (layout end): -10 / +10 on top, prev / next track strip
   local lab = 0
   if HUD() and math.floor(fs * 0.78) >= 13 then lab = math.floor(fs * 0.78) end   -- under-labels only when they stay readable
   local sy0 = math.floor(cy - (S + lab) / 2)
@@ -326,8 +368,8 @@ local function layout(w, h)
   p.tth = 0
   if style == "f22" then
     local nb, hb = b.new, b.help
-    p.nav = { x0 = nb.x + nb.w + g * 2, x1 = (b.night and b.night.x or hb.x) - g * 2, y0 = nb.y, h = nb.h }
-    p.nav.dy = nb.y + nb.h + math.floor(fs * 0.85)           -- data line under the title strip
+    p.nav = { x0 = nb.x + nb.w + g * 2, x1 = (b.night and b.night.x or hb.x) - g * 2, y0 = bottom, h = cs_row }
+    p.nav.dy = p.nav.y0 + p.nav.h + math.floor(fs * 0.85)    -- data line under the title strip (row height, not compact button)
     local lf, lh = math.floor(fs * 0.7), math.floor(S * 0.66)
     local ly = math.floor(sy0 + (S - lh) / 2)
     p.lf = lf
@@ -410,7 +452,7 @@ local function layout(w, h)
       vb.grab = { x = vx0, y = vb.y - pbh, w = vx1 - vx0, h = vb.h + 2 * pbh }
       local tb = b.ttape
       if tb then
-        local tx0 = tb.x - 2 - math.floor(pbh * 0.35) - math.floor(fs * 6.6) - pad
+        local tx0 = tb.x - 2 - math.floor(pbh * 0.35) - sysvol.rem_ptr_w(mp.get_property_number("duration") or 0, math.floor(fs * 1.15), fs) - pad
         tb.grab = { x = tx0, y = tb.y - pbh, w = math.min(w, tb.x + tb.w + pad) - tx0, h = tb.h + 2 * pbh }
       end
     end
@@ -441,6 +483,13 @@ local function layout(w, h)
         if r.y + r.h > h - 2 then r.y = h - 2 - r.h end
       end
     end
+  end
+  do                                           -- each -10 / +10 square, split: seek on top, track strip below
+    local th = math.floor(T * 0.60)
+    b.back = { x = back0.x, y = back0.y, w = T, h = th, tile = back0 }
+    b.prev = { x = back0.x, y = back0.y + th, w = T, h = T - th, tile = back0 }
+    b.fwd = { x = fwd0.x, y = fwd0.y, w = T, h = th, tile = fwd0 }
+    b.next = { x = fwd0.x, y = fwd0.y + th, w = T, h = T - th, tile = fwd0 }
   end
   p.x, p.y = cx0 - pad, top
   p.w, p.h = (cx1 + pad) - p.x, (by + P + pad) - top
@@ -496,3 +545,32 @@ do
       -- whole-pixel fills: join only boxes that overlap (touching edges share no pixel)
       for i = 1, n do par[i] = i end
       for i = 1, n do
+        local p = P[i]
+        for j = i + 1, n do
+          local q = P[j]
+          if p.x0 < q.x1 and q.x0 < p.x1 and p.y0 < q.y1 and q.y0 < p.y1 then
+            local ri, rj = find(i), find(j); if ri ~= rj then par[rj] = ri end
+          end
+        end
+      end
+      groups = 0
+      local X0, Y0, X1, Y1, area = 1e9, 1e9, -1e9, -1e9, 0
+      for i = 1, n do
+        local r = find(i)
+        local p = P[i]
+        X0, Y0, X1, Y1 = min(X0, p.x0), min(Y0, p.y0), max(X1, p.x1), max(Y1, p.y1)
+        if r == i then groups = groups + 1 end
+      end
+      if groups > 12 then groups = 1 end                 -- many tiny strips: event count wins
+      if groups > 1 then
+        -- per-group bbox area vs the whole bbox: only split when it actually saves bitmap area
+        local gb = {}
+        for i = 1, n do
+          local r, p = find(i), P[i]
+          local b = gb[r]
+          if not b then gb[r] = { p.x0, p.y0, p.x1, p.y1 } else
+            b[1], b[2], b[3], b[4] = min(b[1], p.x0), min(b[2], p.y0), max(b[3], p.x1), max(b[4], p.y1) end
+        end
+        for _, b in pairs(gb) do area = area + (b[3] - b[1] + 16) * (b[4] - b[2] + 16) end
+        local whole = (X1 - X0 + 16) * (Y1 - Y0 + 16)
+        if area * 2 > whole or whole - area < 64 * 40000 then groups = 1 end  -- split only for >= 40k px saved
