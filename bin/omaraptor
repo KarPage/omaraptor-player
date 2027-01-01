@@ -1,5 +1,6 @@
 #!/bin/bash
-# OmaRaptor Player (omaraptor): a frameless, pinned, floating 16:9 YouTube window you can park in any corner.
+# OmaRaptor Player (omaraptor): a frameless, floating 16:9 YouTube window you can park in any corner.
+# It opens unpinned (its own workspace, floating over the tiles). `omaraptor pin` follows you.
 #
 #   omaraptor                 play the copied URL in a NEW mpv window (lightest, no page at all);
 #                           nothing usable copied: the window opens with the paste field
@@ -18,6 +19,7 @@
 #                           anchored to the nearest screen corner
 #   omaraptor nudge [left|right|up|down]   move the player ~5% of the screen that way
 #   omaraptor fullscreen      toggle fullscreen; back again restores the floating size/spot
+#   omaraptor pin [on|off|toggle|query]   show this player on every workspace (and back)
 #   omaraptor next            skip to the next video (playlist, else YouTube's up-next mix)
 #   omaraptor close [all]     close the current player (or every omaraptor player)
 #   omaraptor pause|mute|back|fwd   play/pause, mute, -10 s, +10 s in the mpv player (via its IPC
@@ -26,6 +28,8 @@
 # Every "omaraptor <url>" opens its own window (own IPC socket), placed in a free corner, fully
 # on screen. The other commands act on ONE player: the one whose control bar ran them, else
 # the focused omaraptor window, else the omaraptor window you used last.
+#   omaraptor skin [f22|300zx|query|list]   switch the HUD skin live (persisted).
+#                           F-22 is the default and looks exactly as before.
 # Uninstall: rm ~/.local/bin/omaraptor ~/.config/hypr/omaraptor.lua; rm -r ~/.config/omaraptor
 #            and remove the require("hypr.omaraptor") line from ~/.config/hypr/hyprland.lua
 
@@ -49,7 +53,7 @@ readonly OVER_PCT=85                # "new" from a player: this % of that player
 readonly OVER_MIN=560               # ...but never narrower (room for the PASTE LINK home screen)
 NEW_OVER=""                         # address of the player a "new" window opens over
 # video sites a clipboard link may auto-start from (scheme + host checked; anything else -> paste field)
-readonly CLIP_HOSTS='^((www|m|music)\.)?youtube(-nocookie)?\.com$|^youtu\.be$|^((www|mobile)\.)?(x|twitter)\.com$|^((www|m)\.)?twitch\.tv$|^((www|m)\.)?tiktok\.com$'
+readonly CLIP_HOSTS='^((www|m|music)\.)?youtube(-nocookie)?\.com$|^youtu\.be$|^((www|mobile)\.)?(x|twitter)\.com$|^((www|player)\.)?vimeo\.com$|^((www|m)\.)?twitch\.tv$|^((www|m)\.)?tiktok\.com$'
 unset OMARAPTOR_CLIPSTART   # never inherited from a player that ran us
 readonly WEB_KEY_DELAY=${OMARAPTOR_WEB_DELAY:-3}   # seconds for a new web app's player to load
 
@@ -124,6 +128,29 @@ media() { # media <pause|mute|back|fwd>: one mpv command plus a flash of the hov
   [[ -n $SOCK && -S $SOCK ]] && ipc_quick "{\"command\":$cmd}" \
     "{\"command\":[\"script-message\",\"omaraptor-hud\",\"flash\",\"$label\"]}" ||
     notify "No omaraptor player is open (SUPER+ALT+Y starts one)"
+}
+
+# window_pin <on|off|toggle|query>: Hyprland pin shows the window on every workspace.
+# The dispatcher toggles, so on/off only dispatch when the current state differs.
+# Prints "on" or "off". query never changes anything.
+window_pin() {
+  local c addr win cur want do_pin
+  c=$(player_client) || return 1
+  addr=$(jq -r .address <<<"$c"); win="address:$addr"
+  cur=$(jq -r '.pinned // false' <<<"$c")
+  want=${1:-toggle}
+  case $want in
+    query) [[ $cur == true ]] && echo on || echo off; return 0 ;;
+    on|yes|true|1) do_pin=1 ;;
+    off|no|false|0) do_pin=0 ;;
+    *) if [[ $cur == true ]]; then do_pin=0; else do_pin=1; fi ;;
+  esac
+  if [[ $do_pin == 1 && $cur != true ]]; then
+    hypr_dispatch "hl.dsp.window.pin({ window = \"$win\" })" pin "$win"
+  elif [[ $do_pin == 0 && $cur == true ]]; then
+    hypr_dispatch "hl.dsp.window.pin({ window = \"$win\" })" pin "$win"
+  fi
+  [[ $do_pin == 1 ]] && echo on || echo off
 }
 
 # The player window being controlled (fresh from Hyprland, by address; see resolve_target).
@@ -355,8 +382,8 @@ center_size() {
 
 # place_over <client-json> <parent-address>: an empty "new" window opened from a player: OVER_PCT
 # of that player's width (>= OVER_MIN), 16:9, centred on it and kept inside its monitor's usable
-# area, floating + pinned like every player and raised above it, so the player behind shows round
-# the edges. Fails (caller falls back to the corner logic) if the parent window is gone.
+# area, floating (not pinned: the HUD PIN tile does that) and raised above it, so the player
+# behind shows round the edges. Fails (caller falls back to the corner logic) if the parent is gone.
 place_over() {
   local c=$1 p addr pw ph px py ux uy uw uh w h x y win
   p=$(hyprctl clients -j | jq -cer --arg a "$2" 'first(.[] | select(.address == $a)) // empty') || return 1
@@ -372,8 +399,6 @@ place_over() {
   addr=$(jq -r .address <<<"$c"); win="address:$addr"
   [[ $(jq -r .floating <<<"$c") == true ]] ||
     hypr_dispatch "hl.dsp.window.float({ window = \"$win\", action = \"on\" })" setfloating "$win"
-  [[ $(jq -r .pinned <<<"$c") == true ]] ||
-    hypr_dispatch "hl.dsp.window.pin({ window = \"$win\" })" pin "$win"
   hypr_dispatch "hl.dsp.window.resize({ window = \"$win\", x = $w, y = $h })" resizewindowpixel "exact $w $h,$win"
   hypr_dispatch "hl.dsp.window.move({ window = \"$win\", x = $x, y = $y })" movewindowpixel "exact $x $y,$win"
   hypr_dispatch "hl.dsp.window.alter_zorder({ window = \"$win\", mode = \"top\" })" alterzorder "top,$win"
@@ -594,6 +619,7 @@ case ${1:-} in
   size) resolve_target; resize_player "${2:-larger}"; exit 0 ;;
   nudge) resolve_target; nudge_player "${2:-}"; exit 0 ;;
   fullscreen) resolve_target; toggle_fullscreen; exit 0 ;;
+  pin) resolve_target; window_pin "${2:-toggle}"; exit 0 ;;
   new) new_player "${2:-}"; exit 0 ;;
   swap)
     url=$(read_url "${2:-}")
@@ -609,7 +635,39 @@ case ${1:-} in
     [[ -n $SOCK && -S $SOCK ]] && ipc_quick '{"command":["script-message","omaraptor-autoplay","next"]}' ||
       notify "No omaraptor player is open (SUPER+ALT+Y starts one)"
     exit 0 ;;
-  -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  skin)
+    want=${2:-query}
+    case $want in
+      f22|300zx|query|list) ;;
+      *) echo "usage: omaraptor skin [f22|300zx|query|list]" >&2; exit 2 ;;
+    esac
+    # persist even if no player is open, so the next launch uses this skin
+    state="${XDG_STATE_HOME:-$HOME/.local/state}/omaraptor"
+    mkdir -p "$state"
+    if [[ $want == f22 || $want == 300zx ]]; then
+      printf '%s\n' "$want" > "$state/skin"
+    fi
+    # Live switch is best-effort and must never block: write the state file first,
+    # then poke any player with a short socat timeout. A stuck HUD cannot hang the CLI.
+    if [[ $want == f22 || $want == 300zx ]]; then
+      # try each socket with a short timeout; ignore failures
+      for s in "${XDG_RUNTIME_DIR:-/tmp}"/omaraptor-${UID}.sock "${XDG_RUNTIME_DIR:-/tmp}"/omaraptor-${UID}-*.sock; do
+        [[ -S $s ]] || continue
+        msg=$(jq -nc --arg s "$want" '{command:["script-message","omaraptor-hud","skin",$s]}')
+        printf '%s\n' "$msg" | socat -t0.15 - "UNIX-CONNECT:$s" >/dev/null 2>&1 || true
+      done
+    fi
+    if [[ $want == query || $want == list ]]; then
+      cur=f22
+      if [[ -f $state/skin ]]; then
+        cur=$(tr -d '[:space:]' < "$state/skin" || true)
+        [[ $cur == f22 || $cur == 300zx ]] || cur=f22
+      fi
+      echo "$cur"
+    fi
+    exit 0 ;;
+  -h|--help)
+ sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 
 if [[ -n ${1:-} ]]; then          # explicit url wins

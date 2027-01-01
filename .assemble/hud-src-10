@@ -1,0 +1,668 @@
+    local hole = ready and { lerp(sx0, 0), lerp(sy0, 0), lerp(sx1, w), lerp(sy1, h) } or nil
+    if hole then B.margins(hole[1], hole[2], hole[3], hole[4], w, h) else B.margins(sx0, sy0, sx1, sy1, w, h) end
+    local blinkon = math.floor(T * 3) % 2 == 0
+    -- status lamp, bar, foot
+    local status, sc = "ARMED", AMBER
+    if B.fail then status, sc = "NO SIGNAL", ERR
+    elseif ph == "armed" and ready then status, sc = "TARGET LOCKED", ACCENT
+    elseif ph == "launch" then
+      if tgo and s >= tgo then status, sc = "WEAPONS FREE", ACCENT
+      elseif s >= B.cd then status, sc = "ACQUIRING", AMBER else status, sc = "ENGAGING", AMBER end
+    end
+    local url = (B.url or ""):gsub("^%a+://", ""):gsub("^www%.", "")
+    local room = math.max(8, math.floor((g.bx1 - g.bx0 - fs * 2.6) / (fs * 0.54)))
+    if #url > room then url = url:sub(1, room - 1) .. "…" end
+    local K, D = "FFFFFF", "FFFFFF"
+    local foot = B.fail and { { "ENTER", K, 0x30 }, { " RETRY    ", D, 0x98 }, { "ESC", K, 0x30 }, { " CLOSE", D, 0x98 } }
+      or ph == "armed" and { { "ENTER", K, 0x30 }, { " / ", D, 0x98 }, { "SPACE", K, 0x30 }, { " / ", D, 0x98 },
+        { "CLICK", K, 0x30 }, { " FIRE    ", D, 0x98 }, { "ESC", K, 0x30 }, { " ABORT", D, 0x98 } }
+      or { { "ESC", K, 0x30 }, { " ABORT", D, 0x98 } }
+    local scan = 0x90
+    if ph == "launch" then scan = math.min(255, 0x90 + math.floor(math.max(0, math.min(1, s / B.cd)) * 0x6F)) end
+    prompt.panel(ass, g, { fade = math.floor(255 * sm), hole = hole, fill = not ready, scan = scan,
+      lines = {}, bar = { { "› ", ACCENT, 0 }, { url, "FFFFFF", 0x20 } }, barcol = B.fail and ERR or ACCENT,
+      status = status, statcol = sc, lamp = (sc ~= AMBER or blinkon) and sc or nil, foot = e > 0 and nil or foot })
+    B.cluster(ass, g, math.floor(255 * sm), ph, s, el, ready, tgo, T)
+    if ready and T - B.tr < CRT and not B.freeze then B.crt(ass, g, T - B.tr) end
+    if e > 0 then                                  -- expanding: only the fading console
+      B.area(0, 0, 0, 0)
+      B.ov.res_x, B.ov.res_y, B.ov.data = w, h, ass.text
+      B.ov:update()
+      if e >= 1 and not B.freeze then B.finish() end
+      return
+    end
+    local sw, sh = sx1 - sx0, sy1 - sy0
+    if ph == "armed" or ph == "fail" then
+      if ready then box(sx0, sy0, sx1, sy1, INK, 0x78) end           -- preview dimmed under the button
+      local bw = math.floor(math.max(fs * 6, math.min(sw * 0.46, fs * 10)))
+      local bh = math.floor(math.max(fs * 2.4, math.min(sh * 0.36, fs * 3.8)))
+      local x0, y0 = cx - math.floor(bw / 2), cy - math.floor(bh / 2) + math.floor(fs * 0.3)
+      local x1, y1 = x0 + bw, y0 + bh
+      B.area(x0, y0, x1, y1)
+      local m = mp.get_property_native("mouse-pos")
+      local hov = m and m.hover and m.x >= x0 and m.x < x1 and m.y >= y0 and m.y < y1
+      local col = B.fail and AMBER or ACCENT
+      local br = 0.5 + 0.5 * math.sin(T * 4)                     -- slow breathing on the outer brackets
+      box(x0, y0, x1, y1, "070A06", 0x18)
+      box(x0, y0, x1, y1, col, hov and 0x98 or 0xD0)
+      local th = math.max(2, 2 * t)
+      box(x0, y0, x1, y0 + th, col, 0); box(x0, y1 - th, x1, y1, col, 0)
+      box(x0, y0 + th, x0 + th, y1 - th, col, 0); box(x1 - th, y0 + th, x1, y1 - th, col, 0)
+      local o = math.floor(th * 2 + br * th * 1.5)
+      brk(x0 - o, y0 - o, x1 + o, y1 + o, th, math.floor(fs * 0.9), col, math.floor(0x10 + (1 - br) * 0x60))
+      local f = math.floor(math.min(bh * 0.42, fs * 1.7))
+      txt(cx, math.floor((y0 + y1) / 2 - bh * 0.08), 5, f, B.fail and "RETRY" or "FIRE", hov and "FFFFFF" or CORE, 0,
+        string.format("\\b1\\fsp%d", math.floor(f * 0.3)))
+      txt(cx, math.floor(y1 - bh * 0.17), 5, math.floor(g.lf * 0.9), B.fail and "ENTER · CLICK" or "ENTER · SPACE · CLICK", "FFFFFF", 0x50, "\\fsp2")
+      local cap, cc = "TARGET LOCKED", ACCENT                     -- caption over the button: what is going on
+      if B.fail then cap, cc = "NO SIGNAL", ERR
+      elseif not ready then
+        local k = math.floor(T * 8) % 4
+        cap, cc = "ACQUIRING " .. ("■"):rep(k + 1) .. ("□"):rep(3 - k) .. string.format(" %.1fs", el), AMBER
+      end
+      txt(cx, y0 - o - math.floor(fs * 0.55), 2, g.lf, cap, cc, 0, "\\fsp3")
+    else                                           -- launch: reticle closes, bars arm, 3-2-1
+      B.area(0, 0, 0, 0)
+      local k = math.min(1, s / B.cd); k = 1 - (1 - k) ^ 2
+      if ready then box(sx0, sy0, sx1, sy1, INK, math.min(255, 0x78 + math.floor(k * 0x87))) end
+      local ix, iy = sw * 0.16, sh * 0.2                           -- target box half-size
+      local ox, oy = sw / 2 - fs * 0.6, sh / 2 - fs * 0.6
+      local hx, hy = ox + (ix - ox) * k, oy + (iy - oy) * k
+      local lock = s >= B.cd
+      if lock then hx = math.max(hx, sw * 0.38) end                 -- open wide around the final word
+      local th = math.max(2, 2 * t)
+      local rc = (tgo and s >= tgo) and CORE or (lock and AMBER or ACCENT)
+      brk(cx - hx, cy - hy, cx + hx, cy + hy, th, math.floor(fs * (1.3 - 0.5 * k)), rc, 0)
+      if not lock then                                             -- centre cross with a gap (countdown only)
+        local gap, arm = math.floor(fs * 0.5), math.floor(fs * 0.5)
+        box(cx - gap - arm, cy - t, cx - gap, cy + t, rc, 0x30); box(cx + gap, cy - t, cx + gap + arm, cy + t, rc, 0x30)
+        box(cx - t, cy - gap - arm, cx + t, cy - gap, rc, 0x30); box(cx - t, cy + gap, cx + t, cy + gap + arm, rc, 0x30)
+      end
+      local n, bw = 12, math.floor(sw * 0.5)                      -- arming bars along the screen foot
+      local seg = math.floor(bw / n)
+      local bx, by1 = cx - math.floor(seg * n / 2), sy1 - math.floor(fs * 0.7)
+      local by0 = by1 - math.max(4, math.floor(fs * 0.4))
+      local lit = math.floor(math.min(1, s / B.cd) * n + 0.0001)
+      local scanpos = (lock and not tgo) and math.floor(s * 10) % (2 * n - 2) or nil
+      if scanpos and scanpos >= n then scanpos = 2 * n - 2 - scanpos end
+      for i = 0, n - 1 do
+        local on = scanpos and math.abs(i - scanpos) <= 1 or (not scanpos and i < lit)
+        box(bx + i * seg + t, by0, bx + (i + 1) * seg - t, by1, on and (scanpos and AMBER or ACCENT) or "FFFFFF", on and 0 or 0xC8)
+      end
+      local big = math.floor(math.min(sh * 0.3, fs * 3.4))
+      if tgo and s >= tgo then
+        txt(cx, cy, 5, math.floor(big * 0.5), "WEAPONS FREE", CORE, 0, string.format("\\b1\\fsp%d", math.floor(big * 0.08)))
+      elseif lock then
+        txt(cx, cy - math.floor(fs * 0.2), 2, math.floor(big * 0.36), "STILL ACQUIRING", AMBER, blinkon and 0 or 0x40, "\\b1\\fsp4")
+        txt(cx, cy + math.floor(fs * 0.3), 8, g.lf, string.format("%.1fs", el), "FFFFFF", 0x30, "\\fsp2")
+      else
+        local step = B.cd / 3
+        local i = math.min(2, math.floor(s / step))
+        local u = (s - i * step) / step
+        local sc_ = math.floor(100 + 45 * (1 - u) ^ 3)
+        txt(cx, cy, 5, big, tostring(3 - i), CORE, math.floor(math.max(0, u - 0.75) / 0.25 * 0xC0),
+          string.format("\\b1\\fscx%d\\fscy%d", sc_, sc_))
+      end
+    end
+    if B.flash and T - B.flash < 0.12 then box(sx0, sy0, sx1, sy1, CORE, 0x90) end   -- the press: one white blink
+    B.ov.res_x, B.ov.res_y, B.ov.data = w, h, ass.text
+    B.ov:update()
+  end
+  function B.draw_card()   -- later loads (swap, playlist): the small loading card
+    local w, h = mp.get_osd_size()
+    if not w or w <= 0 then w, h = 960, 540 end
+    local fs = math.max(13, math.floor(h * 0.04))
+    local host = (mp.get_property("path", "") or ""):match("^%a+://([^/?#]+)") or ""
+    local function line(y, size, col, al, t)
+      return string.format("{\\an5\\pos(%d,%d)\\fn%s\\fs%d\\fsp2\\bord0\\shad0\\1c&H%s&\\1a&H%s&}%s\n",
+        math.floor(w / 2), y, MONO, size, col, al, t)
+    end
+    local cy = math.floor(h / 2)
+    B.ov.res_x, B.ov.res_y = w, h
+    B.ov.data = line(cy - fs, fs, ACCENT, "00", "ACQUIRING SIGNAL") ..
+      line(cy + math.floor(fs * 0.4), math.floor(fs * 0.7), "FFFFFF", "70", host:upper())
+    B.ov:update()
+  end
+  mp.register_event("start-file", function()
+    -- Saved or already-active 300ZX: never arm the F-22 FIRE card. start-file
+    -- can fire before the deferred skin_set, so check zx_first too. Unpause so
+    -- a clipboard launch actually draws video in the bezel.
+    if hud.skin == "300zx" or hud.skin == "golf2" or zx_first then
+      if B.dismiss then B.dismiss() end
+      state.boot = nil
+      mp.set_property_bool("pause", false)
+      return
+    end
+    if B.on then return end                    -- redirect / playlist expansion / RETRY: same boot goes on
+    -- 1.4.4: every load plays at once (no ARMED / FIRE / 3-2-1 / STILL ACQUIRING). The small card shows while
+    -- it loads. The window's first load holds idle so a dead link shows NO SIGNAL and the link field instead
+    -- of a vanished window; idle goes back once the picture is in.
+    state.boot = nil
+    mp.set_property_bool("pause", false)
+    if B.armed then
+      B.armed, B.first = false, mp.get_property("path", "") or ""
+      B.idle0 = mp.get_property("idle")
+      if B.idle0 ~= "yes" then mp.set_property("idle", "yes") end
+    end
+    B.card = true; B.draw_card()
+  end)
+  mp.register_event("file-loaded", function() if B.on then B.loaded = true end end)
+  mp.register_event("playback-restart", function()
+    if B.card then B.card = false; B.ov:remove() end
+    if B.first then
+      B.first = nil
+      if B.idle0 and B.idle0 ~= "yes" then mp.set_property("idle", B.idle0) end
+    end
+    if B.on and not B.tr and not B.fail then
+      B.tr = mp.get_time()
+      B.tf = B.tr - B.t0
+      B.ts.tf = B.tf; B.pub()
+    end
+  end)
+  mp.register_event("end-file", function(ev)
+    if B.card then B.card = false; B.ov:remove() end
+    if B.first and ev.reason ~= "redirect" then         -- 1.4.4: first load died: one-line NO SIGNAL, then the link field
+      local url = B.first
+      B.first = nil
+      if ev.reason == "error" then
+        local w, h = mp.get_osd_size()
+        if not w or w <= 0 then w, h = 960, 540 end
+        local fs = math.max(13, math.floor(h * 0.04))
+        B.ov.res_x, B.ov.res_y = w, h
+        B.ov.data = string.format("{\\an5\\pos(%d,%d)\\fn%s\\fs%d\\fsp2\\bord0\\shad0\\1c&H%s&}NO SIGNAL  ·  %s",
+          math.floor(w / 2), math.floor(h / 2), MONO, fs, ALERT, (ev.file_error or "load failed"):upper())
+        B.ov:update()
+        mp.add_timeout(1.6, function()
+          B.ov:remove()
+          if idle_empty() then open_prompt(url) end
+        end)
+      end
+      return
+    end
+    if not B.on or ev.reason == "redirect" then return end
+    if ev.reason == "error" and not B.fail then
+      B.fail = (ev.file_error or "load failed"):upper()
+      B.phase, B.tr, B.live = "fail", nil, false
+      B.pub("fail"); B.rate(0.1); B.draw()
+    elseif not B.fail then B.stop() end
+  end)
+  mp.register_script_message("omaraptor-boot-freeze", function(v) B.freeze = tonumber(v); if B.on then B.draw() end end)
+end)()
+
+-- first-launch key card: shown once (state file), after the first picture of the first video.
+-- Any player key, a click, or 6 s dismisses it; "?" opens the full panel. No timers once shown.
+do
+  -- one local only (the main chunk is close to Lua's 200-local limit)
+  local card = { open = false, checked = false, to = nil, tries = 0, SECTION = "omaraptor-hud-card",
+    ov = mp.create_osd_overlay("ass-events") }
+  card.ov.z = 35
+  local base = os.getenv("XDG_STATE_HOME")
+  if not base or base == "" then base = (os.getenv("HOME") or "") .. "/.local/state" end
+  card.DIR = base .. "/omaraptor"
+  card.FILE = card.DIR .. "/first-launch-seen"
+  card.ROWS = {
+    { "SPACE / K", "play · pause" }, { "← →  /  J L", "5 s  /  10 s" }, { "↑ ↓   M", "volume · mute" },
+    { "0 – 9", "jump to 0–90 %" }, { "<  >", "speed" }, { "N", "night off · dim · dimmer" }, { "]", "next video" },
+    { "F   ESC", "fullscreen · exit" }, { "H", "arm panel" }, { "?", "all keys" },
+  }
+  function card.draw()
+    local w, h = mp.get_osd_size()
+    if not w or w <= 0 or h <= 0 then return end
+    local fs = math.max(9, math.floor(h * 0.0185))
+    local cw = math.floor(fs * 30)
+    if cw > w * 0.92 then fs = math.max(8, math.floor(w * 0.92 / 30)); cw = math.floor(fs * 30) end
+    local rh, head_h, foot_h = math.floor(fs * 1.6), math.floor(fs * 2.6), math.floor(fs * 2.2)
+    local chh = head_h + #card.ROWS * rh + foot_h + math.floor(fs * 0.6)
+    local x, y = math.floor((w - cw) / 2), math.floor((h - chh) / 2)
+    local bt, m = math.max(2, math.floor(fs * 0.12 + 0.5)), math.max(3, math.floor(fs * 0.35))
+    local function rect(x0, y0, x1, y1) return string.format("m %d %d l %d %d l %d %d l %d %d ", x0, y0, x1, y0, x1, y1, x0, y1) end
+    local out = {}
+    local function shp(col, al, d) out[#out + 1] = string.format("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%02X&\\p1}%s{\\p0}", col, al, d) end
+    local function txt(tx, ty, an, f, col, al, body, extra)
+      out[#out + 1] = string.format("{\\an%d\\pos(%d,%d)\\fn%s\\fs%d\\bord0\\shad0\\q2\\fsp0\\1c&H%s&\\1a&H%02X&%s}%s",
+        an, tx, ty, MONO, f, col, al, extra or "", body)
+    end
+    shp(INK, 0x18, rect(x, y, x + cw, y + chh))
+    shp(ACCENT, 0x00, rect(x, y, x + cw, y + bt) .. rect(x, y + chh - bt, x + cw, y + chh) ..
+      rect(x, y + bt, x + bt, y + chh - bt) .. rect(x + cw - bt, y + bt, x + cw, y + chh - bt) ..
+      rect(x - m, y - m, x + m, y + m) .. rect(x + cw - m, y - m, x + cw + m, y + m) ..
+      rect(x - m, y + chh - m, x + m, y + chh + m) .. rect(x + cw - m, y + chh - m, x + cw + m, y + chh + m))
+    local pad = math.floor(fs * 1.1)
+    txt(x + pad, y + math.floor(head_h * 0.5), 4, math.floor(fs * 1.05), ACCENT, 0, "KEYS", "\\b1\\fsp1")
+    txt(x + cw - pad, y + math.floor(head_h * 0.5), 6, math.floor(fs * 0.75), AMBER, 0, "FIRST LAUNCH", "\\fsp1")
+    shp(ACCENT, 0x90, rect(x + pad, y + head_h - 1, x + cw - pad, y + head_h))
+    local kx, dx = x + math.floor(cw * 0.39), x + math.floor(cw * 0.43)
+    for i, r in ipairs(card.ROWS) do
+      local ry = y + head_h + math.floor(fs * 0.3) + math.floor((i - 0.5) * rh)
+      txt(kx, ry, 6, fs, ACCENT, 0, r[1], "\\b1")
+      txt(dx, ry, 4, fs, "F0F0F0", 0x08, r[2])
+    end
+    txt(x + math.floor(cw / 2), y + chh - math.floor(foot_h * 0.55), 5, math.floor(fs * 0.72), "B4B4B4", 0x20,
+      "any key · click · 6 s to dismiss   ·   ? brings it back", "\\fsp1")
+    card.ov.res_x, card.ov.res_y, card.ov.data = w, h, table.concat(out, "\n")
+    card.ov:update()
+  end
+  function card.off()
+    if card.to then card.to:kill(); card.to = nil end
+    if not card.open then return end
+    card.open = false
+    mp.input_disable_section(card.SECTION)
+    card.ov:remove()
+    mp.set_property_native("user-data/omaraptor-hud-card", { open = false, file = card.FILE })
+  end
+  function card.raise()
+    if not card.open then return end
+    local w, h = mp.get_osd_size()
+    mp.set_mouse_area(0, 0, w or 10000, h or 10000, card.SECTION)
+    mp.input_disable_section(card.SECTION); mp.input_enable_section(card.SECTION)
+  end
+  function card.open_()
+    card.to = nil
+    if card.open or tips_open or prompt.open then return end
+    if state.boot then                            -- boot sequence still on screen: try again shortly
+      card.tries = card.tries + 1
+      if card.tries < 40 then card.to = mp.add_timeout(0.3, card.open_) end
+      return
+    end
+    mp.command_native({ name = "subprocess", args = { "mkdir", "-p", card.DIR }, playback_only = false,
+      capture_stdout = true, capture_stderr = true })
+    local f = io.open(card.FILE, "w")
+    if f then f:write(os.date("%Y-%m-%dT%H:%M:%S") .. "\n"); f:close() end
+    card.open = true
+    card.draw(); card.raise()
+    card.to = mp.add_timeout(6, card.off)
+    mp.set_property_native("user-data/omaraptor-hud-card", { open = true, file = card.FILE })
+  end
+  hud.card_off, hud.card_raise = card.off, card.raise
+  mp.add_key_binding(nil, "card-close", card.off)
+  mp.add_key_binding(nil, "card-esc", function() card.off(); mp.set_property_bool("fullscreen", false) end)
+  mp.add_key_binding(nil, "card-click", function(e) if e.event == "down" or e.event == "press" then card.off() end end, { complex = true })
+  mp.input_define_section(card.SECTION,
+    "MBTN_LEFT script-binding " .. me .. "/card-click\n" ..
+    "MBTN_LEFT_DBL script-binding " .. me .. "/nop\n" ..
+    "ESC script-binding " .. me .. "/card-esc\n", "force")
+  mp.register_event("playback-restart", function()
+    if card.checked then return end
+    card.checked = true
+    local f = io.open(card.FILE, "r")
+    if f then f:close(); return end               -- seen before: never again
+    card.to = mp.add_timeout(0.3, card.open_)
+  end)
+  mp.observe_property("osd-dimensions", "native", function() if card.open then card.draw(); card.raise() end end)
+end
+
+mp.register_script_message("omaraptor-hud", function(cmd, arg)
+  if hud.card_off and (cmd == "flash" or cmd == "key" or cmd == "resize" or cmd == "tips" or cmd == "card-off") then
+    hud.card_off()
+  end
+  if cmd == "card-off" then return end
+  if cmd == "key" then              -- input.conf keys that drive a bar tile: same action + press flash
+    if arg == "spd+" or arg == "spd-" then spd_step(arg == "spd+" and 1 or -1); press_flash("spd")
+    elseif actions[arg] then
+      local msg = actions[arg]()
+      press_flash(arg)
+      if msg then set_status(msg) end
+      show(1.2)
+    end
+    return
+  end
+  if cmd == "flash" then
+    local step = arg and arg:match("^([%+%-]%d+)s$")
+    if step then
+      seek_step_note(tonumber(step))                -- HUD seek popup; no stock '+5s' OSD
+    elseif arg and arg ~= "" then mp.osd_message(arg, 0.8) end
+    state.hot = nil
+    show(1.2)
+  elseif cmd == "title" then        -- new video: show its title with the bar for a moment
+    -- the neon ticker carries the title now; plain OSD text only when it is off
+    if arg and arg ~= "" and (opts.title == "off" or not HUD()) then mp.osd_message(arg, 3) end
+    state.hot = nil
+    show(3)
+  elseif cmd == "resize" then
+    resize(arg and arg ~= "" and arg or "larger")
+  elseif cmd == "position" then
+    mp.osd_message("Controls: bottom bar", 0.8)
+    show(1.2)
+  elseif cmd == "tips" then
+    if arg == "open" then
+      if not tips_open then open_tips() else render_tips() end
+    elseif arg == "close" then close_tips()
+    else toggle_tips() end
+  elseif cmd == "hide" then
+    hide(true)
+  elseif cmd == "cockpit" then      -- preview shots: draw VOL/REM/heading tapes without real fullscreen
+    sysvol.force_fs = (arg == "yes"); render(); remfx.sync(); show(30)
+  elseif cmd == "vol-up" then
+    ytvol.nudge(1); show(1.2)
+  elseif cmd == "vol-down" then
+    ytvol.nudge(-1); show(1.2)
+  elseif cmd == "sysvol" then       -- tests: up | down | set N | mute | read
+    if arg == "up" then sysvol.nudge(1)
+    elseif arg == "down" then sysvol.nudge(-1)
+    elseif arg == "mute" then sysvol.toggle()
+    elseif arg and arg:match("^set%s+") then sysvol.apply(tonumber(arg:match("^set%s+([%d.]+)")), true)
+    else sysvol.poll_once() end
+    if sysvol.publish then sysvol.publish() end
+    show(1.2)
+  elseif cmd == "vol-pin" then      -- preview: keep the volume graphic up (for screenshots)
+    volfx.pin = arg == "yes"; vol_pop()   -- unpin: normal hold + fade
+  elseif cmd == "seek-pop" then     -- preview: pin a step-seek popup (arg +5 / -10 / off)
+    if arg == "off" or arg == "no" or arg == "unpin" then
+      volfx.pin = false; state.seek_step = false; vol_kill()
+      if volfx.hold then volfx.hold:kill(); volfx.hold = nil end
+      vol_ov:remove(); volfx.fade = 0
+    else
+      local d = tonumber((arg or "+10"):match("([%+%-]?%d+)")) or 10
+      local pos = mp.get_property_number("time-pos") or 0
+      seekstep.acc, seekstep.from, seekstep.t0 = d, math.max(0, pos - d), mp.get_time()
+      state.seek_step, state.seek_from, state.seek_tgt = true, seekstep.from, pos
+      volfx.pin = true; vol_pop("seek")
+    end
+  elseif cmd == "title-pos" then    -- neon title placement: top | row | off
+    opts.title = arg; render()
+  elseif cmd == "title-demo" then   -- preview: override the title text ("" = media-title)
+    marquee.demo = (arg ~= "" and arg) or nil; marquee.t0 = mp.get_time(); render()
+  elseif cmd == "style" then        -- live switch between the three looks (design preview)
+    if STYLES[arg] then style = arg; render(); remfx.sync() end
+  elseif cmd == "hover" then        -- preview hooks: hover / press a button by name
+    state.hot = (arg ~= "" and arg) or nil; state.preview_x = nil; show(30); render()
+  elseif cmd == "scope-at" then     -- preview: freeze the scope animation at t seconds ("" = live)
+    fpm.freeze = tonumber(arg); if fpm.freeze then fpm.paused = mp.get_property_bool("pause") end; show(30); render()
+  elseif cmd == "hover-at" then     -- preview: pointer at "x y" (OSD px), hot = what is under it
+    local x, y = arg:match("^(%-?[%d.]+)%s+(%-?[%d.]+)$")
+    if x then state.mx, state.my, state.mhover = tonumber(x), tonumber(y), true; state.hot = hit(state.mx, state.my) end
+    show(30); render()
+  elseif cmd == "click-at" then     -- preview: a click at "x y" (same path as a real press)
+    local x, y = arg:match("^(%-?[%d.]+)%s+(%-?[%d.]+)$")
+    if x then
+      local m = { x = tonumber(x), y = tonumber(y), hover = true }
+      local real = mp.get_property_native
+      mp.get_property_native = function(p, d) if p == "mouse-pos" then return m end return real(p, d) end
+      ;(tips_open and tips_click or click)({ event = "press" }); mp.get_property_native = real
+    end
+  elseif cmd == "geom" then         -- preview: log a button's rect (and its cells) for tests
+    local r = state.buttons[arg]
+    if r then mp.msg.warn(string.format("geom %s %d %d %d %d cells=%s", arg, r.x, r.y, r.w, r.h,
+      r.cells and string.format("%d,%d,%d,%d", r.cells.x0, r.cells.cw, r.cells.gp, r.cells.y0) or "-")) end
+  elseif cmd == "hover-seek" then
+    state.hot = "seek"; state.preview_x = tonumber(arg); show(30); render()
+  elseif cmd == "press" then
+    press_flash(arg, true); show(30); render()
+  elseif cmd == "release" then
+    press_fx.name = nil; state.hot = nil; state.preview_x = nil; render()
+  elseif cmd == "status" then
+    if arg == "" then status.until_t = 0 else set_status(arg, 30) end; render()
+  elseif cmd == "prompt" then
+    if not prompt.open then open_prompt("") end
+  elseif cmd == "standby" then
+    hud.standby()
+  elseif cmd == "skin" then
+    if arg == "query" or arg == "list" or not arg or arg == "" then
+      mp.msg.info("skin " .. tostring(hud.skin))
+      mp.set_property("user-data/omaraptor-skin", hud.skin)
+    elseif hud.skin_set then
+      hud.skin_set(arg, true)
+    end
+  elseif cmd == "night" then
+    local keep = os.getenv("OMR_NIGHT_NOSAVE") ~= "1"
+    if arg == "off" or arg == "0" then hud.night_set(0, keep)
+    elseif arg == "dim" or arg == "1" then hud.night_set(1, keep)
+    elseif arg == "dimmer" or arg == "2" then hud.night_set(2, keep)
+    else hud.night_cycle() end
+  elseif cmd == "eq-count" then
+    if os.getenv("OMARAPTOR_SANDBOX") ~= "1" then return end
+    local path = (os.getenv("XDG_RUNTIME_DIR") or "/tmp") .. "/eq-count-" .. tostring(arg or "x")
+    local f = io.open(path, "w")
+    if f then f:write(tostring(eq.n or 0)); f:close() end
+  elseif cmd == "prompt-paste" then   -- same path as a real paste (used for testing)
+    if prompt.open and not on_pasted(arg) then
+      prompt.reopen = arg or ""; prompt.reopen_msg = "That isn't a web link. Copy a YouTube URL and paste it."
+      input.terminate()
+    end
+  end
+end)
+
+publish()
+mp.set_property("user-data/omaraptor-hud-api", "1")
+hud.night_eq()
+hud.night_draw()
+mp.observe_property("osd-dimensions", "native", function() if not hud.dead then hud.night_draw() end end)
+if hud.pin then mp.add_timeout(0.4, function() if not hud.dead then hud.apply_wpin(true); show() end end) end
+
+-- Additive skin registry (F-22 stays the default and its draw path is unchanged) -------------
+(function()
+local function skin_state_paths()
+  local base = os.getenv("XDG_STATE_HOME")
+  if not base or base == "" then base = (os.getenv("HOME") or "") .. "/.local/state" end
+  local dir = base .. "/omaraptor"
+  return dir, dir .. "/skin"
+end
+
+local function skin_write(id)
+  local dir, path = skin_state_paths()
+  local f = io.open(path, "w")
+  if not f then
+    mp.command_native({ name = "subprocess", args = { "mkdir", "-p", dir }, playback_only = false,
+      capture_stdout = true, capture_stderr = true })
+    f = io.open(path, "w")
+  end
+  if f then f:write(id .. "\n"); f:close() end
+end
+
+local function skin_read_file()
+  local _, path = skin_state_paths()
+  local f = io.open(path, "r")
+  if not f then return nil end
+  local s = (f:read("*l") or ""):gsub("%s+", "")
+  f:close()
+  if s == "f22" or s == "300zx" or s == "golf2" then return s end
+  return nil
+end
+
+local function skin_env()
+  if os.getenv("OMARAPTOR_SANDBOX") ~= "1" then return nil end
+  local s = os.getenv("OMARAPTOR_SKIN") or ""
+  if s == "golf2" or s == "300zx" or s == "f22" then return s end
+end
+
+local function skins_dir()
+  local d = mp.get_script_directory()
+  if d and d ~= "" then return d .. "/../skins" end
+  local x = mp.command_native({"expand-path", "~~/skins"})
+  if x and x ~= "" and x ~= "~~/skins" then return x end
+end
+
+
+-- Theme layer: one apply() restyles every surface (Winamp-classic contract).
+-- Wrapped in an IIFE so it does not add locals to the main 200-local budget.
+-- F-22 constants stay byte-identical when id is f22.
+hud.apply_theme = (function()
+  local p = (skins_dir() or "") .. "/theme.lua"
+  local ok, mod = pcall(dofile, p)
+  if not ok or type(mod) ~= "table" then
+    mp.msg.warn("skin theme.lua not loaded: " .. tostring(mod))
+    return function() end
+  end
+  return function(id)
+    local t = mod.apply(id)
+    if not t then return end
+    if (id or "f22") == "f22" then
+      -- Keep the live F-22 constants, including a user-set opts.accent.
+      ACCENT = bgr(opts.accent)
+      PROG_STOPS = { { 0, ACCENT }, { 0.40, "FFFFFF" }, { 0.75, "5AA8C9" }, { 1, "4B64C8" } }
+    else
+      ACCENT = t.accent
+      PROG_STOPS = t.prog_stops
+    end
+    INK = t.ink
+    ERR = t.err
+    AMBER = t.amber
+    TILE_GREEN, TILE_CORE, TILE_GRAY = t.tile_green, t.tile_core, t.tile_gray
+    ALERT, RUST, RUST_CORE = t.alert, t.rust, t.rust_core
+    NEON_CORE, NEON_GLOW = t.neon_core, t.accent
+    MONO, NEON = t.mono, t.neon
+    hud.theme = t
+  end
+end)()
+
+hud.skin_set = function(id, save)
+  if id ~= "f22" and id ~= "300zx" and id ~= "golf2" then return false end
+  if hud.apply_theme then hud.apply_theme(id) end
+  local function covered()
+    return ((prompt and prompt.open) or (card and card.open)) and true or false
+  end
+  if id == hud.skin and (id == "f22" or hud.active_mod()) then
+    if hud.module_skin() then mp.commandv("script-message", "omaraptor-boot-dismiss") end
+    if save then skin_write(id) end
+    mp.set_property("user-data/omaraptor-skin", hud.skin)
+    return true
+  end
+  local leaving = hud.active_mod()
+  if leaving and leaving.deactivate then pcall(leaving.deactivate) end
+  hud.skin = id
+  if id == "300zx" then
+    if not hud.zx then
+      local path = (skins_dir() or "") .. "/300zx.lua"
+      local ok, mod = pcall(dofile, path)
+      if not ok or type(mod) ~= "table" then
+        mp.msg.error("300ZX skin failed to load: " .. tostring(mod))
+        hud.skin = "f22"
+        mp.set_property("user-data/omaraptor-skin", hud.skin)
+        return false
+      end
+      hud.zx = mod
+    end
+    local ok_act, err_act = pcall(function()
+      hud.zx.activate({
+        actions = actions,
+        light = hud.light,
+        open_tips = open_tips,
+        theme = hud.theme,
+        skins_dir = skins_dir,
+        modal = covered(),
+        set_light = function(on)
+          hud.light = on and true or false
+        end,
+      })
+    end)
+    if not ok_act then
+      mp.msg.error("300ZX activate failed: " .. tostring(err_act))
+      if hud.zx and hud.zx.deactivate then pcall(hud.zx.deactivate) end
+      hud.zx = nil
+      hud.skin = "f22"
+      mp.set_property("user-data/omaraptor-skin", hud.skin)
+      if show then show(3) end
+      if save ~= false then skin_write(hud.skin) end
+      if render then render() end
+      return false
+    end
+    -- hide() removes the F-22 overlay and can sit for hundreds of ms inside
+    -- "render not being called". Publish the skin and return first. The bench
+    -- reads the property only after this callback returns.
+    mp.set_property("user-data/omaraptor-skin", "300zx")
+    if save ~= false then skin_write("300zx") end
+    if eq.rate then eq.rate(false) end
+    if tips_open then render_tips() end
+    mp.add_timeout(0.08, function()
+      if hud.skin ~= "300zx" or not hud.zx or hud.dead then return end
+      if hide then hide(true) end
+      if arm_close then arm_close() end
+      if hud.zx.set_modal then
+        if covered() then hud.zx.set_modal(true) end
+      end
+      if tips_open then render_tips() end
+      if render then render() end
+    end)
+    return true
+  elseif id == "golf2" then
+    if not hud.g2 then
+      local path = (skins_dir() or "") .. "/golf2.lua"
+      local ok, mod = pcall(dofile, path)
+      if not ok or type(mod) ~= "table" then
+        mp.msg.error("GOLF II skin failed to load: " .. tostring(mod))
+        hud.skin = "f22"
+        mp.set_property("user-data/omaraptor-skin", hud.skin)
+        return false
+      end
+      hud.g2 = mod
+    end
+    local ok_act, err_act = pcall(function()
+      hud.g2.activate({
+        actions = actions,
+        light = hud.light,
+        pin = hud.pin,
+        open_tips = open_tips,
+        theme = hud.theme,
+        skins_dir = skins_dir,
+        modal = covered(),
+        set_light = function(on)
+          hud.light = on and true or false
+        end,
+      })
+    end)
+    if not ok_act then
+      mp.msg.error("GOLF II activate failed: " .. tostring(err_act))
+      if hud.g2 and hud.g2.deactivate then pcall(hud.g2.deactivate) end
+      hud.g2 = nil
+      hud.skin = "f22"
+      mp.set_property("user-data/omaraptor-skin", hud.skin)
+      if show then show(3) end
+      if save ~= false then skin_write(hud.skin) end
+      if render then render() end
+      return false
+    end
+    mp.set_property("user-data/omaraptor-skin", "golf2")
+    if save ~= false then skin_write("golf2") end
+    if eq.rate then eq.rate(false) end
+    if tips_open then render_tips() end
+    mp.add_timeout(0.08, function()
+      if hud.skin ~= "golf2" or not hud.g2 or hud.dead then return end
+      if hide then hide(true) end
+      if arm_close then arm_close() end
+      if hud.g2.set_modal then
+        if covered() then hud.g2.set_modal(true) end
+      end
+      if tips_open then render_tips() end
+      if render then render() end
+    end)
+    return true
+  else
+    pcall(function() mp.commandv("script-message", "omaraptor-boot-dismiss") end)
+    state.boot = nil
+    if show then show(3) end
+  end
+  if save ~= false then skin_write(hud.skin) end
+  mp.set_property("user-data/omaraptor-skin", hud.skin)
+  if tips_open then render_tips() end
+  if render then render() end
+  return true
+end
+
+do
+  local want = skin_read_file() or skin_env() or (opts.skin == "300zx" and "300zx") or (opts.skin == "golf2" and "golf2") or "f22"
+  if want == "300zx" then
+    -- Publishing during script load is what the bench polls. Activating from
+    -- timeout(0) sometimes ran inside the opening VO reconfig, and that
+    -- reconfig waits for a render until the callback returns (~400 ms).
+    -- 0.20 s is after the first presented frame and still before the suite's
+    -- earliest saved HUD frame (0.7 s).
+    hud.skin = "300zx"
+    mp.set_property("user-data/omaraptor-skin", "300zx")
+    if eq.rate then eq.rate(false) end
+    mp.add_timeout(0.20, function()
+      if hud.dead or hud.skin ~= "300zx" then return end
+      hud.skin_set("300zx", false)
+    end)
+  elseif want == "golf2" then
+    hud.skin = "golf2"
+    mp.set_property("user-data/omaraptor-skin", "golf2")
+    if eq.rate then eq.rate(false) end
+    mp.add_timeout(0.20, function()
+      if hud.dead or hud.skin ~= "golf2" then return end
+      hud.skin_set("golf2", false)
+    end)
+  else
+    mp.set_property("user-data/omaraptor-skin", "f22")
+  end
+end
+end)()

@@ -1,0 +1,620 @@
+  if e.event ~= "down" and e.event ~= "press" then return end
+  local m, b = mp.get_property_native("mouse-pos"), tips.box
+  if m and tips.skin_tog and tips.skin_tog.cells then
+    for _, c in ipairs(tips.skin_tog.cells) do
+      if m.x >= c.x and m.x < c.x + c.w and m.y >= c.y and m.y < c.y + c.h then
+        if hud.skin_set then hud.skin_set(c.id, true) end
+        return
+      end
+    end
+  end
+  if m and tips.tog and inside(tips.tog, m.x, m.y) then tips.keyhints_toggle(); return end
+  if m and tips.close_hit and inside(tips.close_hit, m.x, m.y) then close_tips(); return end
+  if not (m and b and inside(b, m.x, m.y)) then close_tips() end   -- inside: nothing (no pause)
+end
+function tips.skin_step(dir)
+  if not tips_open or not hud.skin_set then return end
+  local order = { "f22", "300zx", "golf2" }
+  local i = 1
+  while i <= 3 and order[i] ~= hud.skin do i = i + 1 end
+  local n = i + ((dir or 0) < 0 and -1 or 1)
+  if i <= 3 and n >= 1 and n <= 3 then hud.skin_set(order[n], true) end
+  if tips_open then render_tips() end
+end
+
+-- actions ------------------------------------------------------------------------------------
+local actions = {
+  back = function() mp.commandv("no-osd", "seek", "-10"); seek_step_note(-10); return nil end,
+  fwd  = function() mp.commandv("no-osd", "seek", "10"); seek_step_note(10); return nil end,
+  prev = function()                 -- > 3 s in: restart this one; else the previous video (first one: restart)
+    local pos, ppos = mp.get_property_number("time-pos") or 0, mp.get_property_number("playlist-pos") or 0
+    if pos > 3 or ppos <= 0 then mp.commandv("no-osd", "seek", "0", "absolute"); return "RESTART" end
+    mp.commandv("playlist-prev", "force"); return "PREV VIDEO"
+  end,
+  next = function()                 -- same path as ]: autoplay fetches a pick when this is the last one
+    mp.commandv("script-message", "omaraptor-autoplay", "next"); return "NEXT VIDEO"
+  end,
+  play = function()
+    mp.commandv("cycle", "pause")
+    return mp.get_property_bool("pause") and "PAUSED" or "PLAYING"
+  end,
+  vol = function()
+    if ytvol.toggle then ytvol.toggle() end
+    return ytvol.muted_hud() and "Muted" or "Sound on"
+  end,
+  spd = function(m)                 -- cell = that speed directly; header row = old cycle
+    local cur, nxt = mp.get_property_number("speed") or 1, 1
+    local i = m and spd_cell_at(state.buttons.spd, m.x, m.y)
+    if i then
+      if math.abs(SPD_STEPS[i] - cur) < 0.001 then if info_pop then info_pop("spd") end
+      else mp.set_property_number("speed", SPD_STEPS[i]) end   -- popup via the speed observer
+      return nil
+    end
+    -- header: 1.00 > 1.25 > 1.50 > 2.00 > 0.75 > 1.00
+    for i, v in ipairs(SPEEDS) do if math.abs(v - cur) < 0.01 then nxt = SPEEDS[i % #SPEEDS + 1] end end
+    mp.set_property_number("speed", nxt)
+    return nil                      -- confirmation = centre popup (speed observer)
+  end,
+  loop = function(m)                -- OFF / ON halves set it directly; header row toggles
+    local r = state.buttons.loop; local h = r and r.halves
+    if m and h and m.y >= h.y0 then
+      local on = m.x >= h.x0 + h.hw + 2
+      if on == ((mp.get_property("loop-file") or "no") ~= "no") then if info_pop then info_pop("loop") end
+      else mp.set_property("loop-file", on and "inf" or "no") end
+      return nil
+    end
+    mp.commandv("cycle-values", "loop-file", "inf", "no")
+    return nil                      -- confirmation = centre popup (loop-file observer)
+  end,
+  link = function() if info_pop then info_pop("link") end; return nil end,
+  smaller = function() resize("smaller"); return nil end,
+  larger  = function() resize("larger"); return nil end,
+  help    = function() toggle_tips(); return nil end,
+  hud     = function() if arm_toggle then arm_toggle() end; return nil end,
+  pin     = function() hud.toggle_pin(); return nil end,
+  night   = function() hud.night_cycle(); return nil end,
+  fs      = function() mp.commandv("cycle", "fullscreen"); return nil end,
+  new     = function()   -- another, EMPTY omaraptor window, opened over this one (our pid)
+    mp.command_native_async({ name = "subprocess", args = { OMARAPTOR, "new", tostring(mp.get_property_number("pid", 0)) }, playback_only = false,
+      detach = true, capture_stdout = false, capture_stderr = false }, function() end)
+    return "New window"
+  end,
+}
+
+local function spd_step(d)                -- wheel on the SPEED box: one cell up / down, clamped
+  local cur = mp.get_property_number("speed") or 1
+  local i = math.floor((math.max(0.5, math.min(2, cur)) - 0.5) / 0.25 + 0.5) + 1
+  local j = math.max(1, math.min(#SPD_STEPS, i + d))
+  if j ~= i or math.abs(SPD_STEPS[j] - cur) > 0.001 then mp.set_property_number("speed", SPD_STEPS[j])
+  elseif info_pop then info_pop("spd") end
+  show()
+end
+local function vol_at(x)
+  local r = state.buttons.vgauge; if not r then return end
+  local v = math.max(0, math.min(100, math.floor((x - r.x) / r.w * 20 + 0.5) * 5))
+  if ytvol.apply then ytvol.apply(v, false) end
+end
+-- drag targets: VOL gauge sets mpv/YouTube volume; VOL tape sets system volume
+local function drag_apply(name, m, final)
+  local r = state.buttons[name]; if not r or not m then return end
+  if name == "vgauge" then vol_at(m.x)
+  elseif name == "vtape" then
+    if final and state.grab_box and not state.drag_moved then return end      -- click on the box: no change
+    local v = math.floor(clamp01((r.y + r.h - (m.y - state.grab_dy)) / r.h) * 100 + 0.5)
+    if sysvol.apply then sysvol.apply(v, false) end
+  elseif name == "ttape" then                         -- countdown tape: y = remaining time
+    if is_live() then return end                      -- LIVE tape: click jumps to the edge (click())
+    if final and state.grab_box and not state.drag_moved then return end
+    local dur = mp.get_property_number("duration")
+    if not dur or dur <= 0 then return end
+    local tgt = dur - clamp01((r.y + r.h - (m.y - state.grab_dy)) / r.h) * dur
+    state.seek_tgt, state.seek_step = tgt, false
+    if final or mp.get_time() - state.last_seek > 0.06 then
+      mp.commandv("no-osd", "seek", tostring(tgt), final and "absolute+exact" or "absolute+keyframes")
+      state.last_seek = mp.get_time()
+    end
+    if info_pop then info_pop("seek") end
+  elseif name == "htape" and final then
+    local pos, pxs = mp.get_property_number("time-pos"), r.pxs
+    if pos and pxs then
+      mp.commandv("no-osd", "seek", tostring(math.max(0, pos + (m.x - (r.x + r.w / 2)) / pxs)), "absolute+exact")
+    end
+  end
+end
+local function click(e)
+  local mod = hud.active_mod()
+  if mod and mod.click then
+    local ok, handled = pcall(mod.click, e)
+    if not ok then
+      mp.msg.error("skin click failed: " .. tostring(handled))
+    elseif handled then
+      return
+    end
+    -- Miss or error: fall through to F-22 / default click handling.
+  end
+  local m = mp.get_property_native("mouse-pos")
+  if e.event == "up" then
+    if state.vdrag then
+      local was = state.vdrag
+      drag_apply(was, m, true); state.vdrag = false
+      if info_pop and was == "ttape" then info_pop("seek") end   -- unpin: hold + fade; vtape is system volume, no ytvol popup
+      state.grab_dy, state.grab_box, state.seek_tgt = 0, false, nil
+      show(); return
+    end
+    if state.dragging then
+      state.dragging = false
+      if m then seek_at(m.x, true) end
+      show()
+    end
+    return
+  end
+  if e.event == "repeat" then return end
+  local name = m and hit(m.x, m.y)
+  if not name then return end                     -- bar padding: swallow, do nothing
+  if name == "ttape" and is_live() then              -- LIVE tape: click = back to the live edge
+    if e.event == "down" or e.event == "press" then
+      local d = mp.get_property_number("duration")
+      if d and d > 0 then mp.commandv("no-osd", "seek", tostring(math.max(0, d - 1)), "absolute") end
+      if mp.get_property_bool("pause") then mp.set_property_bool("pause", false) end
+      set_status("LIVE EDGE"); show()
+    end
+    return
+  end
+  if name == "vgauge" or name == "vtape" or name == "ttape" or name == "htape" then
+    state.vdrag = e.event == "down" and name or false
+    state.grab_dy, state.grab_box, state.drag_moved = 0, false, false
+    if (name == "vtape" or name == "ttape") and e.event == "down" then
+      local r = state.buttons[name]
+      local by = name == "vtape" and (r.y + r.h - clamp01((sysvol.shown or 0) / 100) * r.h)
+      if name == "ttape" then
+        local dur, pos = mp.get_property_number("duration") or 0, mp.get_property_number("time-pos") or 0
+        by = r.y + r.h - (dur > 0 and clamp01((dur - pos) / dur) or 0) * r.h
+        state.seek_from, state.seek_tgt, state.seek_step = pos, pos, false
+      end
+      local bh = math.floor((state.panel and state.panel.fs or 20) * 1.6)
+      if math.abs(m.y - by) <= bh * 0.75 then          -- grabbed the pointer box: keep the offset, no jump
+        state.grab_dy, state.grab_box = m.y - by, true
+      end
+      if info_pop and name == "ttape" then info_pop("seek") end   -- pinned while held; vtape is system volume, no ytvol popup
+      if state.grab_box then show(); return end
+    end
+    drag_apply(name, m, e.event ~= "down")
+  elseif name == "seek" or name == "phead" then         -- the playhead index is the grab target
+    state.dragging = e.event == "down"            -- "press" (no up coming): a single seek
+    seek_at(m.x, not state.dragging)
+  else
+    local msg = actions[name](m)
+    press_flash(name)
+    if msg then set_status(msg:upper()) end
+  end
+  show()
+end
+
+-- Named bindings (no key): the bar's own input section routes the mouse to them.
+mp.add_key_binding(nil, "click", click, { complex = true })
+mp.add_key_binding(nil, "nop", function() end)
+local me = mp.get_script_name()
+mp.input_define_section(SECTION,
+  "MBTN_LEFT script-binding " .. me .. "/click\n" ..
+  "MBTN_LEFT_DBL script-binding " .. me .. "/nop\n" ..   -- no fullscreen from a double-tap on the bar
+  "MBTN_RIGHT script-binding " .. me .. "/nop\n", "force")
+mp.input_define_section(NEW_SECTION,
+  "MBTN_LEFT script-binding " .. me .. "/click\n" ..
+  "MBTN_LEFT_DBL script-binding " .. me .. "/nop\n" ..
+  "MBTN_RIGHT script-binding " .. me .. "/nop\n", "force")
+for _, sec in pairs(TAPES) do
+  mp.input_define_section(sec,
+    "MBTN_LEFT script-binding " .. me .. "/click\n" ..
+    "MBTN_LEFT_DBL script-binding " .. me .. "/nop\n" ..
+    "MBTN_RIGHT script-binding " .. me .. "/nop\n", "force")
+end
+mp.add_key_binding(nil, "spd-up", function() spd_step(1) end)
+mp.add_key_binding(nil, "spd-down", function() spd_step(-1) end)
+mp.input_define_section(TAPES.spd,
+  "MBTN_LEFT script-binding " .. me .. "/click\n" ..
+  "MBTN_LEFT_DBL script-binding " .. me .. "/nop\n" ..
+  "MBTN_RIGHT script-binding " .. me .. "/nop\n" ..
+  "WHEEL_UP script-binding " .. me .. "/spd-up\n" ..
+  "WHEEL_DOWN script-binding " .. me .. "/spd-down\n", "force")
+mp.input_define_section(HELP_SECTION,
+  "MBTN_LEFT script-binding " .. me .. "/click\n" ..
+  "MBTN_LEFT_DBL script-binding " .. me .. "/nop\n" ..
+  "MBTN_RIGHT script-binding " .. me .. "/nop\n", "force")
+mp.input_define_section(hud.NIGHT_SECTION,
+  "MBTN_LEFT script-binding " .. me .. "/click\n" ..
+  "MBTN_LEFT_DBL script-binding " .. me .. "/nop\n" ..
+  "MBTN_RIGHT script-binding " .. me .. "/nop\n", "force")
+mp.add_key_binding(nil, "tips-click", tips_click, { complex = true })
+mp.add_key_binding(nil, "tips-close", close_tips)
+mp.add_key_binding(nil, "tips-prev", function() tips.skin_step(-1) end)
+mp.add_key_binding(nil, "tips-next", function() tips.skin_step(1) end)
+mp.add_key_binding(nil, "tips-keyhints", function() tips.keyhints_toggle() end)
+mp.set_property_native("user-data/omaraptor-hud-keyhints", hud.keyhints)
+mp.input_define_section(TIPS_SECTION,
+  "MBTN_LEFT script-binding " .. me .. "/tips-click\n" ..
+  "MBTN_LEFT_DBL script-binding " .. me .. "/nop\n" ..
+  "MBTN_RIGHT script-binding " .. me .. "/nop\n" ..
+  "ESC script-binding " .. me .. "/tips-close\n" ..
+  "? script-binding " .. me .. "/tips-close\n" ..
+  "LEFT script-binding " .. me .. "/tips-prev\n" ..
+  "RIGHT script-binding " .. me .. "/tips-next\n" ..
+  "t script-binding " .. me .. "/tips-keyhints\n" ..
+  "T script-binding " .. me .. "/tips-keyhints\n" ..
+  "WHEEL_UP script-binding " .. me .. "/nop\n" ..
+  "WHEEL_DOWN script-binding " .. me .. "/nop\n", "force")
+mp.add_key_binding("?", "tips", toggle_tips)
+mp.register_event("file-loaded", function() if hud.pin and not state.boot then show() end end)
+mp.add_key_binding("p", "pin", function() if hud.card_off then hud.card_off() end; hud.toggle_pin() end)   -- (overrides mpv's default p = pause; Space still pauses)
+mp.add_key_binding("n", "night", function() if hud.card_off then hud.card_off() end; hud.night_cycle() end)
+mp.register_script_message("pin", function(v)   -- IPC: pin yes / no / (toggle)
+  if v == "yes" or v == "on" then hud.toggle_pin(true) elseif v == "no" or v == "off" then hud.toggle_pin(false) else hud.toggle_pin() end
+end)
+
+-- click on the video (outside the bar) = play / pause ---------------------------------------
+-- The built-in drag is off (mpv.conf input-builtin-dragging=no); we start the window drag
+-- ourselves once the pointer moves past DRAG_PX while held, so a drag never pauses. A click
+-- toggles only after the double-click window passes, so a double-click (fullscreen) leaves
+-- the play state alone.
+local DRAG_PX = 5 * (mp.get_property_number("display-hidpi-scale") or 1)
+local press, click_timer, suppress_up, last_toggle = nil, nil, false, -10
+local function dbl_time() return (mp.get_property_number("input-doubleclick-time") or 300) / 1000 end
+
+local function toggle_from_click()
+  click_timer = nil
+  if state.boot then return end                  -- launcher up: only its FIRE button acts
+  mp.commandv("cycle", "pause")
+  last_toggle = mp.get_time()
+  set_status(mp.get_property_bool("pause") and "PAUSED" or "PLAYING")
+  show(1.2)
+end
+local function arm_click()
+  if click_timer then click_timer:kill() end
+  click_timer = mp.add_timeout(dbl_time(), toggle_from_click)
+end
+
+local function video_click(e)
+  local mod = hud.active_mod()
+  if mod then
+    local mm = mp.get_property_native("mouse-pos")
+    if mm and mod.hit then
+      local ok_hit, hit = pcall(mod.hit, mm.x, mm.y)
+      if not ok_hit then
+        mp.msg.error("skin hit failed: " .. tostring(hit))
+      elseif hit and mod.click then
+        local ok_c, handled = pcall(mod.click, e)
+        if not ok_c then
+          mp.msg.error("skin click failed: " .. tostring(handled))
+        elseif handled then
+          return
+        end
+      end
+    end
+    -- Miss or error: fall through to the normal video click (play/pause, drag).
+  end
+  local m = mp.get_property_native("mouse-pos") or { x = 0, y = 0 }
+  local w, h = mp.get_osd_size()
+  if e.event == "down" then
+    press = { x = m.x, y = m.y, t = mp.get_time(), w = w, h = h }
+  elseif e.event == "up" then
+    local p = press; press = nil
+    if suppress_up then suppress_up = false; return end
+    if not p then return end                      -- dragged (or the press started elsewhere)
+    if math.abs(m.x - p.x) > DRAG_PX or math.abs(m.y - p.y) > DRAG_PX then return end
+    if w ~= p.w or h ~= p.h or mp.get_time() - p.t > 0.6 then return end  -- edge resize / long hold
+    arm_click()
+  elseif e.event == "press" then                  -- synthetic (IPC keypress): no down/up pair
+    arm_click()
+  end
+end
+
+local function video_dbl()
+  if click_timer then click_timer:kill(); click_timer = nil      -- first click never applied
+  elseif mp.get_time() - last_toggle < dbl_time() + 0.15 then      -- it slipped through: undo
+    mp.commandv("cycle", "pause")
+  end
+  if press then suppress_up = true end           -- the second release isn't a new click
+  mp.commandv("cycle", "fullscreen")
+end
+
+local function video_drag_check(m)  -- called on every pointer move
+  if press and (math.abs(m.x - press.x) > DRAG_PX or math.abs(m.y - press.y) > DRAG_PX) then
+    press = nil
+    if mp.get_property_bool("fullscreen") ~= true then mp.commandv("begin-vo-dragging") end
+  end
+end
+
+mp.add_key_binding("MBTN_LEFT", "video-click", video_click, { complex = true })
+mp.add_key_binding("MBTN_LEFT_DBL", "video-dbl", video_dbl)
+mp.register_script_message("omaraptor-test-geom", function()   -- dev: button rects for click tests
+  local out = {}
+  for k, r in pairs(state.buttons or {}) do out[k] = { x = r.x, y = r.y, w = r.w, h = r.h } end
+  mp.set_property("user-data/ytf-geom", utils.format_json(out))
+end)
+mp.register_script_message("omaraptor-tape-sim", function(name, act, fy)   -- dev: tape hover/drag self-test
+  local r = state.buttons[name]; if not r then return end
+  local y = (fy == "box") and nil or (r.y + r.h - (tonumber(fy) or 0.5) * r.h)
+  if not y then                                    -- "box": the pointer box centre
+    if name == "vtape" then y = r.y + r.h - clamp01((sysvol.shown or 0) / 100) * r.h
+    else
+      local dur, pos = mp.get_property_number("duration") or 1, mp.get_property_number("time-pos") or 0
+      y = r.y + r.h - clamp01((dur - pos) / dur) * r.h
+    end
+  end
+  local m = { x = name == "vtape" and r.x + r.w + 30 or r.x - 30, y = math.floor(y), hover = true }
+  state.mx, state.my = m.x, m.y
+  if act == "hover" then state.hot = name; show(60); render()
+  elseif act == "down" then
+    state.hot = name
+    local real = mp.get_property_native
+    mp.get_property_native = function(p, d) if p == "mouse-pos" then return m end return real(p, d) end
+    click({ event = "down" }); mp.get_property_native = real
+  elseif act == "move" then
+    if state.vdrag then state.drag_moved = true; drag_apply(state.vdrag, m, false); render() end
+  elseif act == "up" then
+    local real = mp.get_property_native
+    mp.get_property_native = function(p, d) if p == "mouse-pos" then return m end return real(p, d) end
+    click({ event = "up" }); mp.get_property_native = real
+  end
+end)
+mp.register_script_message("omaraptor-test-click", function(kind)  -- IPC self-test hooks
+  if kind == "dbl" then video_dbl() else video_click({ event = "press" }) end
+end)
+
+mp.observe_property("mouse-pos", "native", function(_, m)
+  if not m then return end
+  video_drag_check(m)
+  state.mx, state.my, state.mhover = m.x, m.y, m.hover
+  if state.vdrag then state.drag_moved = true; drag_apply(state.vdrag, m, false); render(); return end
+  if state.dragging then
+    if mp.get_time() - state.last_seek > 0.06 then seek_at(m.x, false) end
+    render()
+    return
+  end
+  if not m.hover then
+    if state.visible and not hud.pin and not mp.get_property_bool("pause") then hide() end
+    state.hot = nil
+    if state.visible then render() end
+    return
+  end
+  state.hot = hit(m.x, m.y)
+  show()
+end)
+
+local function refresh() if state.visible or state.fade > 0 then render() end end
+mp.add_timeout(1.5, function() fpm.ready = true end)
+local function fpm_flash(paused)
+  if style ~= "f22" or not fpm.ready or hud.light then return end
+  fpm.t, fpm.paused = mp.get_time(), paused
+  if fpm.timer then fpm.timer:kill() end
+  fpm.timer = mp.add_periodic_timer(1 / 30, function()
+    if mp.get_time() - fpm.t > 2.7 then
+      fpm.timer:kill(); fpm.timer = nil
+    end
+    want()
+  end)
+end
+mp.observe_property("pause", "bool", function(_, paused)
+  fpm_flash(paused)
+  remfx.sync()
+  if hud.module_skin() then return end         -- HOLD/GO and idle tick live in the module skin
+  if paused then show() else refresh(); if state.visible then arm_hide() end end
+end)
+-- volume graphic: transient digital meter on any volume / mute change -----------------------
+-- 20 square segments (5 % each, jade lit / dim grey), big neon "VOL 080" or "MUTED", HUD brackets.
+-- Instant on, holds 0.8 s after the last change, fades out over 0.3 s. mpv's own volume OSD is
+-- silenced with no-osd in input.conf so the two never double up.
+local vol_ov = mp.create_osd_overlay("ass-events")
+vol_ov.z = 25
+local volfx = { fade = 0, hold = nil, timer = nil, ready = false, pin = false, kind = "vol" }
+local seekstep = { acc = 0, t0 = -99, from = 0 }
+local AMBER_CORE = "C8E6F0"        -- pale amber neon core (#F0E6C8)
+local function draw_vol()
+  local w, h = mp.get_osd_size()
+  if not w or w <= 0 or volfx.fade <= 0 then vol_ov:remove(); return end
+  local saved = state.fade; state.fade = volfx.fade      -- reuse a() / neon() with our own fade
+  local muted, vol = ytvol.muted_hud(), ytvol.shown or 0
+  local u = math.floor(math.max(20, math.min(38, h * 0.075)) * opts.size + 0.5)
+  if style == "f22" and mp.get_property_bool("fullscreen") then
+    u = math.floor(math.max(28, math.min(62, h * 0.030)) * opts.size + 0.5)          -- FS: fits between heading tape and scope rings
+  end
+  local N = 20
+  local seg = math.max(7, math.floor(math.min(w * 0.6, u * 12) / N * 0.78))
+  local sg = math.max(2, math.floor(seg * 0.28))
+  local mw = N * seg + (N - 1) * sg
+  local pad = math.floor(u * 0.45)
+  local big = math.floor(u * 0.95)
+  local pw, ph = mw + 2 * pad, pad + big + math.floor(u * 0.35) + seg + pad
+  -- upper band: clear of the top strip / heading tape and above the centre scope + lock rings
+  local x0, y0 = math.floor((w - pw) / 2), math.floor(h * ((style == "f22" and mp.get_property_bool("fullscreen")) and 0.264 or 0.235) - ph / 2)
+  local ass = assdraw.ass_new()
+  if volfx.kind ~= "vol" then                        -- SPD / LOOP / BUFFER: same popup, amber frame
+    local kind = volfx.kind
+    local bigt, lt, rt, M, lit2
+    local FC, FCORE = AMBER, AMBER_CORE
+    local step = kind == "seek" and state.seek_step
+    if kind == "seek" then                            -- REM tape drag stamp, or key/button step popup
+      local dur = mp.get_property_number("duration") or 0
+      local tgt = state.seek_tgt or mp.get_property_number("time-pos") or 0
+      local d = tgt - (state.seek_from or tgt)
+      local ad = math.floor(math.abs(d) + 0.5)
+      FC, FCORE = ACCENT, nil
+      local i = math.floor(tgt)
+      M, lit2 = 20, dur > 0 and math.max(0, math.min(20, math.floor(tgt / dur * 20 + 0.5))) or 0
+      if step then
+        bigt, lt, rt = "", "SEEK", ""               -- drawn below: 7-seg delta, target, chevrons
+      else
+        bigt = (i >= 3600 and string.format("%d:%02d:%02d", math.floor(i / 3600), math.floor(i / 60) % 60, i % 60)
+          or string.format("%02d:%02d", math.floor(i / 60), i % 60)) .. string.format(".%03d", math.floor((tgt - i) * 1000))
+        lt = "SEEK  T-" .. sysvol.led(dtime(math.max(0, dur - tgt)))
+        rt = (d < 0 and "-" or "+") .. sysvol.led(string.format("%02d:%02d", math.floor(ad / 60), ad % 60))
+      end
+    elseif kind == "spd" then
+      local sp = mp.get_property_number("speed") or 1
+      bigt = string.format("SPD %.2fx", sp); lt = "SPEED"
+      rt = math.abs(sp - 1) < 0.001 and "NORM" or (sp > 1 and "FAST" or "SLOW")
+      M, lit2 = 16, math.max(0, math.min(16, math.floor(sp / 2 * 16 + 0.5)))       -- 0 .. 2.00x, 0.125x a cell
+    elseif kind == "hud" then
+      bigt = hud.light and "CRUISE MODE" or "COMBAT MODE"; lt = "HUD"; rt = hud.light and "MIN" or "MAX"
+      M, lit2 = 2, hud.light and 1 or 2
+    elseif kind == "loop" then
+      local on = (mp.get_property("loop-file") or "no") ~= "no"
+      bigt = on and "LOOP ON" or "LOOP OFF"; lt = "REPEAT"; rt = on and "FILE" or "ONCE"
+      M, lit2 = 2, on and 2 or 1                                                    -- two-cell switch: OFF | ON
+    else
+      local net = mp.get_property_bool("demuxer-via-network")
+      local c = mp.get_property_number("demuxer-cache-duration") or 0
+      local stall = mp.get_property_bool("paused-for-cache")
+      bigt = not net and "BUFFER LOCAL" or (stall and "BUFFERING" or string.format("BUFFER %02ds", math.min(99, math.floor(c))))
+      lt = "LINK"; rt = net and "NET" or "FILE"
+      M, lit2 = 20, net and math.max(0, math.min(20, math.floor(c / 3 + 0.5))) or 20   -- 0 .. 60 s, 3 s a cell
+    end
+    shape(ass, INK, 0x38, function(d) d:rect_cw(x0, y0, x0 + pw, y0 + ph) end)
+    shape(ass, "FFFFFF", 0xF6, function(d) for y = y0 + 2, y0 + ph - 2, 3 do d:rect_cw(x0 + 1, y, x0 + pw - 1, y + 1) end end)
+    shape(ass, FC, 0x40, function(d) outline(d, x0, y0, pw, ph, 1) end)
+    shape(ass, FC, 0x00, function(d) ticks(d, x0, y0, pw, ph, 2, math.floor(u * 0.5)) end)
+    local ry = y0 + pad + math.floor(big / 2)
+    local fs = math.max(10, math.floor(u * 0.48 + 0.5))
+    if step then
+      do                                            -- key/button seek: SEEK + 7-seg delta/target + >>> / <<<
+        local acc = seekstep.acc or 0
+        local ad = math.floor(math.abs(acc) + 0.5)
+        local sign = acc < 0 and "-" or "+"
+        -- 7-seg 's' looks like a 5, so digits stay in DSEG7 and a MONO "s" follows
+        local dgt = ad < 60 and string.format("%02d", ad)
+          or string.format("%d:%02d", math.floor(ad / 60), ad % 60)
+        local unit = ad < 60 and "s" or ""
+        local tgt = state.seek_tgt or mp.get_property_number("time-pos") or 0
+        local i = math.floor(tgt + 0.5)
+        local tstr = i >= 3600 and string.format("%d:%02d:%02d", math.floor(i / 3600), math.floor(i / 60) % 60, i % 60)
+          or string.format("%02d:%02d", math.floor(i / 60), i % 60)
+        local lf = math.floor(fs * 0.9)
+        mtext(ass, x0 + pad, ry, lf, "FFFFFF", 0x58, "SEEK", 4, "\\fsp3")
+        local phs = mp.get_time() - (seekstep.t0 or 0)
+        local nlit = phs >= 0.36 and 3 or math.max(1, math.min(3, math.floor(phs / 0.12) + 1))
+        local gly = acc < 0 and "<" or ">"
+        local ch, cx = {}, x0 + pad + math.floor(lf * 0.62 * 4 + lf * 1.1)
+        for i = 1, 3 do
+          ch[#ch + 1] = C(ACCENT, i <= nlit and 0x00 or 0xA0) .. gly
+        end
+        mtext(ass, cx, ry, lf, ACCENT, 0x00, table.concat(ch), 4, "\\fsp1\\b1")
+        mtext(ass, x0 + pw - pad, ry, lf, ACCENT, 0x00, sysvol.led(tstr), 6, "\\fsp1")
+        -- DSEG7 has no '+'; sign in MONO, flush left of the digits, unit "s" in MONO
+        local dw = sysvol.led_px(dgt, big)
+        local uw = unit ~= "" and math.floor(big * 0.50) or 0
+        local dx = math.floor(w / 2 - (dw + uw) / 2)
+        mtext(ass, dx - 2, ry, big, ACCENT, 0x00, sign, 6, "\\fsp0")
+        mtext(ass, dx, ry, big, ACCENT, 0x00, sysvol.led(dgt), 4, "\\fsp1")
+        if unit ~= "" then
+          mtext(ass, dx + dw + 3, ry, math.floor(big * 0.62), ACCENT, 0x10, unit, 4, "\\fsp0")
+        end
+      end
+    else
+    mtext(ass, x0 + pad, ry, math.floor(fs * 0.9), "FFFFFF", 0x58, lt, 4, "\\fsp3")
+    mtext(ass, x0 + pw - pad, ry, math.floor(fs * 0.9), FC, 0x10, rt, 6, "\\fsp3")
+    neon(ass, math.floor(w / 2), ry, big, bigt, 5, "", nil, FC, FCORE)
+    end
+    local sy = y0 + ph - pad - seg
+    local cw = math.floor((mw - (M - 1) * sg) / M)
+    local function cell(i) local x = x0 + pad + (i - 1) * (cw + sg); return x, x + cw end
+    if kind == "loop" or kind == "hud" then         -- switch: the active half lit, the other dim
+      for i = 1, 2 do
+        local xa, xb = cell(i)
+        local on = i == lit2
+        shape(ass, on and FC or "FFFFFF", on and 0x00 or 0xC8, function(d) d:rect_cw(xa, sy, xb, sy + seg) end)
+        mtext(ass, (xa + xb) / 2, sy + seg / 2, math.max(7, math.floor(seg * 0.8)), on and INK or "FFFFFF", on and 0x00 or 0x60,
+          kind == "hud" and (i == 1 and "CRUISE" or "COMBAT") or (i == 1 and "OFF" or "ON"), 5, "\\fsp2")
+      end
+    else
+      shape(ass, "FFFFFF", 0xC8, function(d) for i = lit2 + 1, M do local xa, xb = cell(i); d:rect_cw(xa, sy, xb, sy + seg) end end)
+      if lit2 > 0 then
+        local _, xe = cell(lit2)
+        ass:new_event()
+        ass:append(string.format("{\\an7\\pos(0,0)\\shad0\\bord%d\\blur%d\\1c&H%s&\\3c&H%s&\\1a&H%s&\\3a&H%s&}",
+          math.floor(seg * 0.35), math.floor(seg * 0.6), FC, FC, a(0x90), a(0xC0)))
+        ass:draw_start(); ass:rect_cw(x0 + pad, sy, xe, sy + seg); ass:draw_stop()
+        shape(ass, FC, 0x00, function(d) for i = 1, lit2 do local xa, xb = cell(i); d:rect_cw(xa, sy, xb, sy + seg) end end)
+      end
+      if kind == "spd" then                          -- 1.00x reference notch above the meter
+        local _, xn = cell(8)
+        shape(ass, "FFFFFF", 0x30, function(d) d:rect_cw(xn + sg / 2 - 1, sy - math.floor(seg * 0.5), xn + sg / 2 + 1, sy - 2) end)
+      end
+    end
+    state.fade = saved
+    vol_ov.res_x, vol_ov.res_y, vol_ov.data = w, h, ass.text
+    vol_ov:update()
+    return
+  end
+  shape(ass, INK, 0x38, function(d) d:rect_cw(x0, y0, x0 + pw, y0 + ph) end)
+  shape(ass, "FFFFFF", 0xF6, function(d)
+    for y = y0 + 2, y0 + ph - 2, 3 do d:rect_cw(x0 + 1, y, x0 + pw - 1, y + 1) end
+  end)
+  shape(ass, "FFFFFF", 0xB8, function(d) outline(d, x0, y0, pw, ph, 1) end)
+  local MC = muted and RUST or ACCENT
+  shape(ass, MC, 0x00, function(d) ticks(d, x0, y0, pw, ph, 2, math.floor(u * 0.5)) end)
+  local ry = y0 + pad + math.floor(big / 2)
+  local fs = math.max(10, math.floor(u * 0.48 + 0.5))
+  mtext(ass, x0 + pad, ry, math.floor(fs * 0.9), "FFFFFF", 0x58, muted and "AUDIO" or "VOL", 4, "\\fsp3")
+  mtext(ass, x0 + pw - pad, ry, math.floor(fs * 0.9), muted and RUST or "FFFFFF", muted and 0x00 or 0x58,
+    muted and "OFF" or (vol > 100 and "BOOST" or "%"), 6, "\\fsp3")
+  if muted then
+    neon(ass, math.floor(w / 2), ry, big, "MUTED", 5, "", nil, RUST, RUST_CORE)
+  else
+    local num = string.format("%03d", math.floor(vol + 0.5))
+    neon(ass, math.floor(w / 2) - math.floor(big * 1.15), ry, big, "VOL", 6, "")
+    mtext(ass, math.floor(w / 2) + math.floor(big * 0.55), ry, big, ACCENT, 0x00, num, 4, "\\fsp1", sysvol.LED)
+  end
+  local lit = muted and 0 or math.min(N, math.floor(vol / (100 / N) + 0.5))
+  local sy = y0 + ph - pad - seg
+  shape(ass, "FFFFFF", 0xC8, function(d)             -- dim grey segments
+    for i = lit + 1, N do local x = x0 + pad + (i - 1) * (seg + sg); d:rect_cw(x, sy, x + seg, sy + seg) end
+  end)
+  if muted then                                      -- muted: the kept level as jade outlines, struck through
+    local ml = math.min(N, math.floor(vol / (100 / N) + 0.5))
+    shape(ass, RUST, 0x40, function(d)
+      for i = 1, ml do local x = x0 + pad + (i - 1) * (seg + sg); outline(d, x, sy, seg, seg, 1) end
+    end)
+    shape(ass, RUST, 0x20, function(d) d:rect_cw(x0 + pad, sy + math.floor(seg / 2), x0 + pad + mw, sy + math.floor(seg / 2) + 1) end)
+  elseif lit > 0 then
+    local xe = x0 + pad + lit * (seg + sg) - sg
+    ass:new_event()                                  -- glow under the lit run
+    ass:append(string.format("{\\an7\\pos(0,0)\\shad0\\bord%d\\blur%d\\1c&H%s&\\3c&H%s&\\1a&H%s&\\3a&H%s&}",
+      math.floor(seg * 0.35), math.floor(seg * 0.6), ACCENT, ACCENT, a(0x80), a(0xB0)))
+    ass:draw_start(); ass:rect_cw(x0 + pad, sy, xe, sy + seg); ass:draw_stop()
+    shape(ass, ACCENT, 0x00, function(d)
+      for i = 1, lit do local x = x0 + pad + (i - 1) * (seg + sg); d:rect_cw(x, sy, x + seg, sy + seg) end
+    end)
+  end
+  state.fade = saved
+  vol_ov.res_x, vol_ov.res_y, vol_ov.data = w, h, ass.text
+  vol_ov:update()
+end
+local function vol_kill() if volfx.timer then volfx.timer:kill(); volfx.timer = nil end end
+local function vol_pop(kind)
+  if hud.skin == "golf2" then return end
+  if not volfx.ready or idle_empty_now() then return end
+  volfx.kind = kind or "vol"
+  vol_kill(); if volfx.hold then volfx.hold:kill() end
+  volfx.fade = 1; draw_vol()
+  if volfx.pin or state.vdrag == "vtape" or state.vdrag == "ttape" then return end   -- held while dragging
+  if kind == "seek" and state.seek_step then         -- chevron sweep needs frames during the hold
+    local t0 = mp.get_time()
+    volfx.timer = mp.add_periodic_timer(1 / 30, function()
+      local t = mp.get_time() - t0
+      if t < 0.8 then volfx.fade = 1
+      else volfx.fade = math.max(0, 1 - (t - 0.8) / 0.3) end
+      draw_vol()
+      if volfx.fade <= 0 then vol_kill(); vol_ov:remove(); state.seek_step = false end
+    end)
+    return
+  end
+  volfx.hold = mp.add_timeout(0.8, function()
+    local t0 = mp.get_time()
+    volfx.timer = mp.add_periodic_timer(1 / 30, function()
+      volfx.fade = math.max(0, 1 - (mp.get_time() - t0) / 0.3)
+      draw_vol()
+      if volfx.fade <= 0 then vol_kill(); vol_ov:remove() end
+    end)
+  end)
+end
+function seek_step_note(delta)                       -- arrows / ±10: cumulative HUD seek popup
+  delta = tonumber(delta) or 0

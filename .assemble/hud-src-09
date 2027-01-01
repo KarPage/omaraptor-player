@@ -1,0 +1,601 @@
+function prompt.idle(ass, g, y, err)
+  local R, T = prompt.R, prompt.T
+  local x0, x1, u, t = g.lx, g.lx1, g.lf, math.max(1, g.t)
+  local lf2 = math.floor(u * 0.85)
+  local gx0, gx1 = x0 + math.floor(7 * (lf2 * 0.6 + 2)), x1 - math.floor(6 * (lf2 * 0.6 + 2))
+  local gh, n = math.max(6, math.floor(u * 1.2)), 16
+  local seg = (gx1 - gx0) / n
+  for _, row in ipairs({ { "SIGNAL", err and "LOST" or "--", err and ERR or "FFFFFF" }, { "BUFFER", "--", "FFFFFF" } }) do
+    if y + gh > g.sy1 then return end
+    ass:new_event()
+    ass:append(string.format("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&HFFFFFF&\\1a&HE4&\\p1}"))
+    ass:draw_start()
+    for i = 0, n - 1 do ass:rect_cw(math.floor(gx0 + i * seg + t), y, math.floor(gx0 + (i + 1) * seg - t), y + gh) end
+    ass:draw_stop()
+    T(ass, x0, y + gh / 2, 4, lf2, row[1], "FFFFFF", 0x88, "\\fsp2")
+    T(ass, x1, y + gh / 2, 6, u, row[2], row[3], row[3] == ERR and 0 or 0xA0, "\\b1\\fsp1")
+    y = y + gh + math.floor(u * 1.25)
+  end
+  local yb, gap = g.sy1 + 3 * g.t, math.max(4, math.floor(u * 0.5))
+  local th = math.floor(math.min(u * 5.6, yb - y))
+  if th < u * 2.6 then return end
+  local ty, tw = yb - th, (x1 - x0 - 2 * gap) / 3
+  for i, tl in ipairs({ { "MASTER ARM", "SAFE" }, { "SEEKER", err and "LOST" or "STBY" }, { "RELEASE", "HOLD" } }) do
+    local a = x0 + (i - 1) * (tw + gap)
+    local e = err and i == 2
+    local fc, fa = e and ERR or "FFFFFF", e and 0x20 or 0xC0
+    R(ass, a, ty, a + tw, ty + t, fc, fa); R(ass, a, ty + th - t, a + tw, ty + th, fc, fa)
+    R(ass, a, ty + t, a + t, ty + th - t, fc, fa); R(ass, a + tw - t, ty + t, a + tw, ty + th - t, fc, fa)
+    local lfs = math.floor(math.min(u * 0.82, tw / (#tl[1] * 0.6 + 2.2)))
+    T(ass, a + tw / 2, ty + u * 0.55, 8, lfs, tl[1], fc, e and 0 or 0x90, "\\fsp1")
+    T(ass, a + tw / 2, ty + th * 0.62, 5, math.floor(math.min(u * 1.5, tw / 4.2)), tl[2], fc, e and 0 or 0xA8, "\\b1\\fsp2")
+  end
+end
+prompt.SEC = "omaraptor-home-paste"     -- the PASTE LINK button's click area
+local function draw_hint()
+  local w, h = mp.get_osd_size()
+  if not w or w <= 0 then return end
+  local g = prompt.layout(w, h)
+  local ass = assdraw.ass_new()
+  local R, T = prompt.R, prompt.T
+  local err = prompt.msg ~= nil
+  local fc = err and ERR or ACCENT
+  local function row(k, v, col, al) return { { string.format("%-10s", k), "FFFFFF", 0x80 }, { v, col or "FFFFFF", al or 0x18 } } end
+  local hw = (mp.get_property("hwdec", "no") or "no"):upper()
+  local lines = {
+    row("SYSTEM", "ONLINE", ACCENT),
+    row("CORE", "MPV " .. ((mp.get_property("mpv-version", "") or ""):match("[%d%.]+") or "")),
+    row("HUD MODE", hud.light and "CRUISE" or "COMBAT"),
+    row("DECODER", hw),
+    row("SIGNAL", err and "LOST" or "NONE", err and ERR or "FFFFFF", err and 0x18 or 0x60),
+  }
+  if err then
+    lines[#lines + 1] = {}
+    for _, l in ipairs(prompt.wrap(prompt.msg:upper(), math.max(12, math.floor((g.lx1 - g.lx) / (g.lf * 0.6))))) do
+      lines[#lines + 1] = { { l, ERR, 0 } }
+    end
+  end
+  local cw = g.fs * 0.9 * 0.6
+  local room = math.max(4, math.floor((g.bx1 - g.bx0 - g.fs * 2.6) / cw))
+  local s = prompt.text or ""
+  if #s > room then s = "…" .. s:sub(-(room - 1)) end
+  local cur = { "█", ACCENT, blink.on and 0x00 or 0xFF }
+  local bar = (prompt.text or "") == "" and { { "› ", fc, 0 }, cur, { " PASTE SIGNAL LINK", "FFFFFF", 0x90 } }
+    or { { "› ", fc, 0 }, { s, "FFFFFF", 0 }, cur }
+  prompt.panel(ass, g, { fill = true, scan = 0xE6, scancol = ACCENT,
+    lines = lines, bar = bar, barcol = fc, status = err and "NO SIGNAL" or "STANDBY",
+    statcol = err and ERR or "FFFFFF", lamp = err and ERR or ((blink.on or prompt.hov) and ACCENT or nil), foot = prompt.foot })
+  prompt.idle(ass, g, g.ly0 + (#lines + 0.6) * math.floor(g.lf * 1.6), err)
+  -- the screen: idle reticle, NO SIGNAL / AWAITING LINK, one big square PASTE LINK button
+  local fs, t = g.fs, g.t
+  local sx0, sy0, sx1, sy1 = g.sx0, g.sy0, g.sx1, g.sy1
+  local sw, sh = sx1 - sx0, sy1 - sy0
+  local cx = math.floor((sx0 + sx1) / 2)
+  local th = math.max(2, 2 * t)
+  local ix, iy, len = math.floor(sw * 0.07), math.floor(sh * 0.1), math.floor(fs * 1.1)
+  local a0, b0, a1, b1 = sx0 + ix, sy0 + iy, sx1 - ix, sy1 - iy
+  for _, r in ipairs({ { a0, b0, a0 + len, b0 + t }, { a0, b0, a0 + t, b0 + len }, { a1 - len, b0, a1, b0 + t }, { a1 - t, b0, a1, b0 + len },
+      { a0, b1 - t, a0 + len, b1 }, { a0, b1 - len, a0 + t, b1 }, { a1 - len, b1 - t, a1, b1 }, { a1 - t, b1 - len, a1, b1 } }) do
+    R(ass, r[1], r[2], r[3], r[4], ACCENT, 0x90)
+  end
+  local my = math.floor((sy0 + sy1) / 2)
+  R(ass, sx0 + math.floor(ix * 0.35), my - t, sx0 + ix - t * 2, my + t, ACCENT, 0xA8)      -- edge ticks
+  R(ass, sx1 - ix + t * 2, my - t, sx1 - math.floor(ix * 0.35), my + t, ACCENT, 0xA8)
+  local lf, sf = math.floor(fs * 0.85), g.lf
+  local bw = math.floor(math.min(sw * 0.62, math.max(fs * 7.5, math.min(sw * 0.46, fs * 11))))
+  local bh = math.floor(math.min(sh * 0.42, math.max(fs * 2.6, math.min(sh * 0.36, fs * 4))))
+  local stack = lf + sf + math.floor(fs * 1.1) + bh
+  local ly = math.floor(my - stack / 2)
+  T(ass, cx, ly, 8, lf, "NO SIGNAL", err and ERR or ACCENT, err and 0 or 0x50, "\\fsp4")
+  T(ass, cx, ly + lf + math.floor(fs * 0.1), 8, sf, err and "CHECK THE LINK" or "AWAITING LINK", "FFFFFF", 0x80, "\\fsp2")
+  local x0, y0 = cx - math.floor(bw / 2), ly + lf + sf + math.floor(fs * 1.1)
+  local x1, y1 = x0 + bw, y0 + bh
+  prompt.box = { x0, y0, x1, y1 }
+  local key = x0 .. " " .. y0 .. " " .. x1 .. " " .. y1
+  if key ~= prompt.akey then prompt.akey = key; mp.set_mouse_area(x0, y0, x1, y1, prompt.SEC) end
+  local hov = prompt.hov
+  R(ass, x0, y0, x1, y1, "070A06", 0x18)
+  R(ass, x0, y0, x1, y1, ACCENT, hov and 0x98 or 0xD8)
+  R(ass, x0, y0, x1, y0 + th, ACCENT, hov and 0 or 0x30); R(ass, x0, y1 - th, x1, y1, ACCENT, hov and 0 or 0x30)
+  R(ass, x0, y0 + th, x0 + th, y1 - th, ACCENT, hov and 0 or 0x30); R(ass, x1 - th, y0 + th, x1, y1 - th, ACCENT, hov and 0 or 0x30)
+  local o, bl = th * 3, math.floor(fs * 0.9)
+  for _, r in ipairs({ { x0 - o, y0 - o, x0 - o + bl, y0 - o + th }, { x0 - o, y0 - o, x0 - o + th, y0 - o + bl },
+      { x1 + o - bl, y0 - o, x1 + o, y0 - o + th }, { x1 + o - th, y0 - o, x1 + o, y0 - o + bl },
+      { x0 - o, y1 + o - th, x0 - o + bl, y1 + o }, { x0 - o, y1 + o - bl, x0 - o + th, y1 + o },
+      { x1 + o - bl, y1 + o - th, x1 + o, y1 + o }, { x1 + o - th, y1 + o - bl, x1 + o, y1 + o } }) do
+    R(ass, r[1], r[2], r[3], r[4], ACCENT, hov and 0x10 or 0x60)
+  end
+  local f = math.floor(math.min(bh * 0.36, fs * 1.45, bw / 7.5))
+  T(ass, cx, math.floor((y0 + y1) / 2 - bh * 0.1), 5, f, "PASTE LINK", hov and "FFFFFF" or "E8FFF4", hov and 0 or 0x10,
+    string.format("\\b1\\fsp%d", math.floor(f * 0.25)))
+  T(ass, cx, math.floor(y1 - bh * 0.18), 5, math.floor(g.lf * 0.9), "CLICK · SUPER+V", "FFFFFF", 0x60, "\\fsp2")
+  hint_ov.res_x, hint_ov.res_y, hint_ov.data = w, h, ass.text
+  hint_ov:update()
+  if prompt.dump then local f_ = io.open(prompt.dump, "w"); if f_ then f_:write(w, " ", h, "\n", ass.text); f_:close() end end
+end
+local function blink_stop() if blink.timer then blink.timer:kill(); blink.timer = nil end end
+local function blink_start()
+  blink_stop(); blink.on = true
+  blink.timer = mp.add_periodic_timer(0.5, function() blink.on = not blink.on; draw_hint() end)
+end
+local open_prompt
+local URL_PAT = "^https?://[%w%-%.]+%.[%a][%a]+[/%?#:]?[^%s]*$"
+local function play_link(url, muted)
+  prompt.submitted = true
+  if muted then mp.set_property_bool("mute", true) end
+  blink_stop()
+  mp.input_disable_section(prompt.SEC)
+  input.terminate()
+  hint_ov:remove()
+  mp.commandv("loadfile", url, "replace")
+end
+-- Any paste (Super+V -> Ctrl+V, Ctrl+V, Shift+Insert, Ctrl+Shift+V): typing grows the line one
+-- character at a time, a paste by many, so a jump that leaves a valid link plays it right away.
+local function on_pasted(text)
+  local url = (text or ""):gsub("%s", "")
+  if url:match(URL_PAT) then play_link(url, true); return true end
+  prompt.msg = "Not a web link. Copy a YouTube URL and paste it."; draw_hint()
+  return false
+end
+function prompt.clip()             -- the clipboard as one line (mpv's own clipboard, else wl-paste)
+  local clip = mp.get_property("clipboard/text", "")
+  if clip == "" then
+    local r = utils.subprocess({ args = { "wl-paste", "-n" }, playback_only = false, cancellable = false })
+    clip = (r and r.status == 0 and r.stdout) or ""
+  end
+  return (clip:gsub("[\r\n]", ""))
+end
+-- PASTE LINK button: the clipboard goes into the field and comes up ARMED (preloads, FIRE plays)
+function prompt.button()
+  if not prompt.open or prompt.submitted then return end
+  local url = prompt.clip():gsub("%s", "")
+  if not url:match(URL_PAT) then
+    prompt.msg = "Clipboard has no web link. Copy a YouTube URL first."; draw_hint(); return
+  end
+  prompt.text = url; draw_hint()
+  if prompt.arm then prompt.arm() end
+  play_link(url, false)
+end
+mp.add_key_binding(nil, "home-paste", function() prompt.button() end)
+mp.input_define_section(prompt.SEC, "MBTN_LEFT script-binding " .. me .. "/home-paste\n" ..
+  "MBTN_LEFT_DBL script-binding " .. me .. "/nop\n", "force")
+mp.observe_property("mouse-pos", "native", function(_, m)
+  if not prompt.open or not prompt.box then return end
+  local b = prompt.box
+  local hv = (m and m.hover and m.x >= b[1] and m.x < b[3] and m.y >= b[2] and m.y < b[4]) or false
+  if hv ~= (prompt.hov or false) then prompt.hov = hv; draw_hint() end
+end)
+local function prompt_paste()   -- Ctrl+Shift+V: append the clipboard to the line
+  if not prompt.open then return end
+  local clip = prompt.clip()
+  if prompt.text == "" and on_pasted(clip) then return end
+  prompt.reopen = prompt.text .. clip
+  prompt.reopen_msg = "That isn't a web link. Copy a YouTube URL and paste it."
+  input.terminate()
+end
+local function prompt_keys(on)
+  for _, k in ipairs({ "Ctrl+Shift+v", "Ctrl+Shift+V", "Ctrl+V" }) do
+    if on then mp.add_forced_key_binding(k, "prompt-paste-" .. k, prompt_paste)
+    else mp.remove_key_binding("prompt-paste-" .. k) end
+  end
+end
+open_prompt = function(text, msg)
+  if not input_ok then mp.osd_message("This mpv has no link prompt (needs mp.input)", 3); return end
+  prompt.open, prompt.submitted, prompt.text, prompt.msg = true, false, text or "", msg
+  local mod = hud.active_mod()
+  if mod and mod.set_modal then mod.set_modal(true) end
+  prompt.akey = nil; draw_hint(); blink_start()
+  mp.input_enable_section(prompt.SEC, "allow-hide-cursor")
+  prompt_keys(true)
+  input.get({
+    prompt = "Link: ",
+    default_text = prompt.text,
+    edited = function(t)
+      local before = prompt.text
+      prompt.text = t
+      blink.on = true; draw_hint()
+      if #t - #before > 1 and not prompt.submitted then on_pasted(t) end
+    end,
+    submit = function(t)
+      local url = (t or ""):gsub("%s", "")
+      if not url:match(URL_PAT) then
+        prompt.reopen = t or ""
+        prompt.reopen_msg = "That isn't a web link. Copy a YouTube URL and paste it."
+        input.terminate()
+        return
+      end
+      play_link(url, false)
+    end,
+    closed = function()
+      prompt.open = false
+      mp.input_disable_section(prompt.SEC)
+      prompt_keys(false)
+      if prompt.reopen then
+        local t, m = prompt.reopen, prompt.reopen_msg
+        prompt.reopen, prompt.reopen_msg = nil, nil
+        mp.add_timeout(0.01, function() open_prompt(t, m) end)
+        return
+      end
+      blink_stop(); hint_ov:remove()
+      local mod = hud.active_mod()
+      if mod and mod.set_modal and not tips_open then
+        mod.set_modal(false)
+      end
+      if not prompt.submitted and idle_empty() then mp.commandv("quit") end   -- Esc: close
+    end,
+  })
+end
+mp.observe_property("osd-dimensions", "native", function() if prompt.open then draw_hint() end end)
+if opts.prompt then   -- an empty window: always the clean home screen (never a pre-filled link)
+  mp.add_timeout(0.3, function() if idle_empty() then open_prompt("") end end)
+end
+-- YouTube Mix links (watch?v=ID&list=RD...): the auto-generated mix is endless and resolving it
+-- first costs ~14 s; play the one video (autoplay continues with the up-next mix). Real
+-- playlists (list=PL..., OLAK...) are untouched. Runs before ytdl_hook (priority 10).
+do
+  local function unmix(u)
+    if not u:match("[?&]list=RD") then return nil end
+    if not (u:match("[?&]v=[%w_%-]") or u:match("youtu%.be/[%w_%-]") or u:match("/shorts/") or u:match("/live/")) then return nil end
+    local base, q, frag = u:match("^([^?#]*)%??([^#]*)(#?.*)$")
+    if not base then return nil end
+    local keep = {}
+    for kv in q:gmatch("[^&]+") do
+      local k = kv:match("^[^=]*")
+      if k ~= "list" and k ~= "start_radio" and k ~= "index" and k ~= "pp" then keep[#keep + 1] = kv end
+    end
+    return base .. (#keep > 0 and ("?" .. table.concat(keep, "&")) or "") .. frag
+  end
+  prompt.unmix = unmix
+  mp.add_hook("on_load", 9, function()
+    local u = mp.get_property("stream-open-filename", "")
+    local n = unmix(u)
+    if n and n ~= u then mp.msg.info("mix link -> single video: " .. n); mp.set_property("stream-open-filename", n) end
+  end)
+end
+
+-- boot / launcher: the first link of a window. Clipboard start (SUPER+ALT+Y) comes up ARMED: the
+-- link resolves and preloads PAUSED inside the console screen (platform, title, length, live
+-- buffer) and one big square FIRE button waits - click it, Enter or Space; Esc aborts to the home
+-- screen. FIRE (a typed / pasted / launched link fires by itself) runs a ~2.3 s countdown: reticle
+-- closing, arming bars, 3-2-1, WEAPONS FREE, then the picture expands to the full window and plays.
+-- Not ready by then: STILL ACQUIRING with a live clock. A failed load: NO SIGNAL + RETRY. Timers
+-- live only while the console is up (10 Hz armed, 25 Hz in the countdown). Later loads (swap,
+-- playlist) get the small card.
+;(function()   -- own function scope: the main chunk is at the 200-locals limit
+  local B = { ov = mp.create_osd_overlay("ass-events"), clip = os.getenv("OMARAPTOR_CLIPSTART") == "1",
+    armed = true, on = false, card = false }
+  B.ov.z = 40
+  local MR = { "video-margin-ratio-left", "video-margin-ratio-top", "video-margin-ratio-right", "video-margin-ratio-bottom" }
+  local CD, GO, REV, CRT = 2.25, 0.3, 0.42, 0.36   -- countdown, WEAPONS FREE hold, expand, CRT switch-on
+  B.CDA = 0.9          -- countdown when the link itself was the press (typed / pasted / explicit): stays quick
+  local SEC, CORE = "omaraptor-boot-fire", "E8FFF4"
+  -- If the saved skin is 300ZX, never raise the F-22 FIRE card (it would flash
+  -- as the "usual" screen). Clipboard start should play, not sit paused and empty.
+  local saved_skin
+  do
+    local path = (os.getenv("XDG_STATE_HOME") or ((os.getenv("HOME") or "") .. "/.local/state")) .. "/omaraptor/skin"
+    local f = io.open(path, "r")
+    if f then
+      saved_skin = (f:read("*l") or ""):gsub("%s+", "")
+      f:close()
+    end
+  end
+  local g2env = ""
+  if os.getenv("OMARAPTOR_SANDBOX") == "1" then g2env = os.getenv("OMARAPTOR_SKIN") or "" end
+  local zx_first = saved_skin == "300zx" or saved_skin == "golf2"
+    or ((saved_skin == nil or saved_skin == "") and (g2env == "golf2" or g2env == "300zx"))
+  -- 1.4.4: no FIRE / countdown ceremony; a clipboard start plays at once like any other load
+  local op = open_prompt
+  open_prompt = function(...) B.armed = true; return op(...) end      -- the home screen re-arms it
+  prompt.arm = function() B.clip = true end                           -- PASTE LINK: ARMED, FIRE waits
+  function B.margins(x0, y0, x1, y1, w, h)
+    local v = { x0 / w, y0 / h, (w - x1) / w, (h - y1) / h }
+    local key = string.format("%.4f %.4f %.4f %.4f", v[1], v[2], v[3], v[4])
+    if key == B.mkey then return end
+    B.mkey = key
+    for i = 1, 4 do mp.set_property_number(MR[i], math.max(0, math.min(0.49, v[i]))) end
+  end
+  function B.area(x0, y0, x1, y1)        -- the FIRE button's click rect (0-size: no mouse at all)
+    local k = x0 .. " " .. y0 .. " " .. x1 .. " " .. y1
+    if k ~= B.akey then B.akey = k; mp.set_mouse_area(x0, y0, x1, y1, SEC) end
+  end
+  function B.rate(dt)
+    if B.timer and B.dt == dt then return end
+    if B.timer then B.timer:kill() end
+    B.dt, B.timer = dt, mp.add_periodic_timer(dt, function() B.draw() end)
+  end
+  function B.pub(k)
+    if k then B.ts[k] = mp.get_time() - B.t0 end
+    mp.set_property_native("user-data/omaraptor-boot", B.ts)      -- tests / timing
+  end
+  function B.stop()
+    state.boot = nil
+    if hud.pin then mp.add_timeout(0.05, function() show() end) end   -- pinned: the frame comes up on its own
+    if B.timer then B.timer:kill(); B.timer = nil end
+    mp.input_disable_section(SEC); B.akey = nil
+    if B.on then for i = 1, 4 do mp.set_property_number(MR[i], B.m0[i]) end end
+    B.on, B.mkey, B.phase = false, nil, nil
+    B.ov:remove()
+  end
+  function B.dismiss()
+    -- Take down the F-22 FIRE / MASTER ARM overlay without stopping playback.
+    -- Used when the 300ZX skin is active; that skin has its own HOLD/GO.
+    state.boot = nil
+    if B.timer then B.timer:kill(); B.timer = nil end
+    pcall(function() mp.input_disable_section(SEC) end)
+    if B.on and B.m0 then
+      for i = 1, 4 do pcall(function() mp.set_property_number(MR[i], B.m0[i]) end) end
+    end
+    B.on, B.mkey, B.phase, B.armed = false, nil, nil, false
+    if B.ov then B.ov:remove() end
+  end
+  mp.register_script_message("omaraptor-boot-dismiss", function()
+    if B.dismiss then B.dismiss() end
+  end)
+  function B.finish()
+    B.stop()
+    if B.idle0 then mp.set_property("idle", B.idle0) end
+    show(4)
+  end
+  function B.launch()
+    if hud.skin == "300zx" or hud.skin == "golf2" then
+      if B.dismiss then B.dismiss() end
+      mp.set_property_bool("pause", false)
+      return
+    end
+    B.phase, B.tF, B.live = "launch", mp.get_time(), false
+    B.pub("fire"); B.rate(0.04); B.draw()
+  end
+  function B.press()                     -- the one action: FIRE (armed) or RETRY (no signal)
+    if B.phase == "armed" then B.flash = mp.get_time(); B.launch()
+    elseif B.phase == "fail" then
+      B.fail, B.tr, B.loaded, B.flash = nil, nil, nil, mp.get_time()
+      mp.set_property_bool("pause", true)
+      mp.commandv("loadfile", B.url, "replace")   -- start-file sees B.on: same boot goes on
+      B.launch()
+    end
+  end
+  function B.abort()                     -- Esc: back to the home screen, the link still in the field
+    if not B.on or B.live then return end
+    local url = B.url
+    B.clip = false; B.stop()
+    mp.set_property("idle", "yes")
+    mp.commandv("playlist-clear"); mp.commandv("stop")
+    mp.set_property_bool("pause", false)
+    mp.add_timeout(0.2, function() if idle_empty() then open_prompt(url or "") end end)
+  end
+  mp.add_key_binding(nil, "boot-fire", B.press)
+  mp.add_key_binding(nil, "boot-abort", B.abort)
+  mp.input_define_section(SEC,
+    "MBTN_LEFT script-binding " .. me .. "/boot-fire\n" ..
+    "MBTN_LEFT_DBL script-binding " .. me .. "/nop\n" ..
+    "ENTER script-binding " .. me .. "/boot-fire\n" ..
+    "KP_ENTER script-binding " .. me .. "/boot-fire\n" ..
+    "SPACE script-binding " .. me .. "/boot-fire\n" ..
+    "ESC script-binding " .. me .. "/boot-abort\n", "force")
+  function B.platform(url)
+    local host = ((url or ""):match("^%a+://([^/?#:]+)") or ""):lower():gsub("^www%.", ""):gsub("^m%.", "")
+    if host:match("youtube") or host == "youtu.be" then return "YOUTUBE" end
+    if host == "x.com" or host:match("twitter%.com$") then return "X" end
+    for _, p in ipairs({ "twitch", "tiktok", "vimeo", "kick", "rumble", "dailymotion", "reddit" }) do
+      if host:match(p) then return p:upper() end
+    end
+    return host ~= "" and host:upper() or "LOCAL FILE"
+  end
+  function B.crt(ass, g, d)   -- old-CRT switch-on: a centre line, then the picture opens vertically
+    local x0, y0, x1, y1, t = g.sx0, g.sy0, g.sx1, g.sy1, g.t
+    local cx, cy = (x0 + x1) / 2, math.floor((y0 + y1) / 2)
+    local function box(a, b, c, e, col, al)
+      if c <= a or e <= b then return end
+      ass:new_event()
+      ass:append(string.format("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%02X&\\p1}", col, al))
+      ass:draw_start(); ass:rect_cw(a, b, c, e); ass:draw_stop()
+    end
+    local p1 = math.min(1, d / 0.07)
+    local p2 = math.max(0, math.min(1, (d - 0.07) / 0.25))
+    local hh = math.max(t, math.floor((y1 - y0) / 2 * (1 - (1 - p2) ^ 3)))   -- eased band half-height
+    if p2 <= 0 then box(x0, y0, x1, y1, "000000", 0)     -- still dark: only the line shows
+    else box(x0, y0, x1, cy - hh, "000000", 0); box(x0, cy + hh, x1, y1, "000000", 0) end
+    local th = math.max(2, t)
+    if p2 <= 0 then                                 -- the line: grows out from the centre, white hot
+      local hw = (x1 - x0) / 2 * (1 - (1 - p1) ^ 2)
+      box(math.floor(cx - hw), cy - th, math.floor(cx + hw), cy + th, "F4FFF8", 0)
+      box(math.floor(cx - hw), cy - 4 * th, math.floor(cx + hw), cy + 4 * th, ACCENT, 0xB0)
+    else                                            -- it splits: two edges race apart and fade
+      local al = math.floor(p2 * 0xD0)
+      box(x0, cy - hh - th, x1, cy - hh + th, CORE, al); box(x0, cy + hh - th, x1, cy + hh + th, CORE, al)
+    end
+    if d >= 0.32 then box(x0, y0, x1, y1, CORE, 0xD8) end   -- one-frame flicker as it settles
+  end
+  -- gauge cluster (right of the screen): badge + title + chips, SIGNAL and BUFFER bars, and three
+  -- annunciator tiles (MASTER ARM / SEEKER / RELEASE). Square shapes only, bars batched into one
+  -- event per colour; drawn by the same boot timer, nothing of its own.
+  function B.cluster(ass, g, fa, ph, s, el, ready, tgo, T)
+    if fa >= 250 then return end
+    local x0, x1, y0, yb = g.lx, g.lx1, g.ly0, g.sy1 + 3 * g.t
+    local u, t = g.lf, math.max(1, g.t)
+    local W = x1 - x0
+    local function A(al) return math.min(255, al + fa) end
+    local function rects(col, al, list)                        -- many rects, one ASS event
+      if #list == 0 or A(al) >= 255 then return end
+      ass:new_event()
+      ass:append(string.format("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%02X&\\p1}", col, A(al)))
+      ass:draw_start()
+      for _, r in ipairs(list) do ass:rect_cw(math.floor(r[1]), math.floor(r[2]), math.floor(r[3]), math.floor(r[4])) end
+      ass:draw_stop()
+    end
+    local function box(a, b, c, d, col, al) if c > a and d > b then rects(col, al, { { a, b, c, d } }) end end
+    local function frame(a, b, c, d, col, al)
+      rects(col, al, { { a, b, c, b + t }, { a, d - t, c, d }, { a, b + t, a + t, d - t }, { c - t, b + t, c, d - t } })
+    end
+    local function txt(x, y, an, f, s_, col, al, extra)
+      ass:new_event()
+      ass:append(string.format("{\\an%d\\pos(%d,%d)\\fn%s\\fs%d\\bord0\\shad0\\q2\\1c&H%s&\\1a&H%02X&%s}%s",
+        an, math.floor(x), math.floor(y), MONO, f, col, A(al), extra or "", (s_:gsub("[{}\\]", ""))))
+    end
+    local function fit(v, n)                                   -- cut to n chars, never mid UTF-8 sequence
+      if #v <= n then return v end
+      return (v:sub(1, math.max(1, n - 1)):gsub("[\192-\255][\128-\191]*$", "")) .. "…"
+    end
+    local blink = math.floor(T * 3) % 2 == 0
+    local y = y0
+    -- header: platform badge, uploader on the right
+    local bf = math.floor(u * 0.92)
+    local plat = B.plat or "LINK"
+    local bh = math.floor(u * 1.75)
+    local bw = math.floor(#plat * (bf * 0.6 + 2) + u * 1.3)
+    box(x0, y, x0 + bw, y + bh, ACCENT, 0)
+    txt(x0 + bw / 2, y + bh / 2, 5, bf, plat, INK, 0, "\\b1\\fsp2")
+    local by = B.loaded and (mp.get_property("metadata/by-key/uploader", "") or "") or ""
+    if by ~= "" then
+      local sf = math.floor(u * 0.8)
+      txt(x1, y + bh / 2, 6, sf, fit(by:upper(), math.floor((W - bw - u) / (sf * 0.6 + 2))), "FFFFFF", 0x60, "\\fsp2")
+    end
+    y = y + bh + math.floor(u * 0.75)
+    -- title: two lines, fixed room so nothing below jumps when it lands
+    local tf = math.floor(u * 1.08)
+    local lh = math.floor(tf * 1.4)
+    local cpl = math.max(8, math.floor(W / (tf * 0.6 + 1)))
+    if B.fail then
+      txt(x0, y, 7, tf, "NO SIGNAL", ERR, 0, "\\b1\\fsp2")
+      local l = prompt.wrap(B.fail:upper(), math.floor(W / (u * 0.8 * 0.6 + 1)))
+      if l[1] then txt(x0, y + lh, 7, math.floor(u * 0.8), fit(l[1], cpl + 8), ERR, 0x30, "\\fsp1") end
+    elseif B.loaded then
+      local tl = prompt.wrap((mp.get_property("media-title", "") or ""):upper(), cpl)
+      for i = 1, math.min(2, #tl) do
+        txt(x0, y + (i - 1) * lh, 7, tf, (i == 2 and #tl > 2) and fit(tl[2] .. " ", cpl) or tl[i], "FFFFFF", 0, "\\fsp1")
+      end
+    else
+      txt(x0, y, 7, tf, "RESOLVING…", AMBER, blink and 0x10 or 0x70, "\\fsp2")
+    end
+    y = y + 2 * lh + math.floor(u * 0.5)
+    -- chips: LEN / FMT / SRC
+    local d = B.loaded and mp.get_property_number("duration") or nil
+    local len = (d and d > 0) and (d >= 3600 and string.format("%d:%02d:%02d", math.floor(d / 3600), math.floor(d % 3600 / 60), math.floor(d % 60))
+      or string.format("%d:%02d", math.floor(d / 60), math.floor(d % 60))) or nil
+    local vh = B.loaded and mp.get_property_number("height") or nil
+    local fps = vh and mp.get_property_number("container-fps") or nil
+    local fmt = vh and string.format("%dP%s", math.floor(vh), (fps and fps > 31) and tostring(math.floor(fps + 0.5)) or "") or nil
+    local chips = { { "LEN", len }, { "FMT", fmt }, { "SRC", B.clip and "CLIP" or "LINK" } }
+    local gap = math.max(4, math.floor(u * 0.5))
+    local chw, chh, cf = (W - 2 * gap) / 3, math.floor(u * 1.75), math.floor(u * 0.8)
+    for i, c in ipairs(chips) do
+      local a = x0 + (i - 1) * (chw + gap)
+      frame(a, y, a + chw, y + chh, c[2] and ACCENT or "FFFFFF", c[2] and 0x70 or 0xC8)
+      txt(a + u * 0.5, y + chh / 2, 4, cf, c[1], "FFFFFF", 0x88, "\\fsp1")
+      txt(a + chw - u * 0.5, y + chh / 2, 6, cf, c[2] or "--", c[2] and "FFFFFF" or "FFFFFF", c[2] and 0 or 0xA0, "\\fsp1")
+    end
+    y = y + chh + math.floor(u * 1.0)
+    -- gauges: SIGNAL (acquire, snaps full on LOCK) and BUFFER (live seconds)
+    local lf2 = math.floor(u * 0.85)
+    local labw = math.floor(7 * (lf2 * 0.6 + 2))
+    local valw = math.floor(6 * (lf2 * 0.6 + 2))
+    local gx0, gx1 = x0 + labw, x1 - valw
+    local gh = math.max(6, math.floor(u * 1.2))
+    local function gauge(gy, label, k, col, val, vcol, lead)
+      local n = 16
+      local seg = (gx1 - gx0) / n
+      local on, off = {}, {}
+      local lit = math.floor(math.max(0, math.min(1, k)) * n + 0.0001)
+      for i = 0, n - 1 do
+        local r = { gx0 + i * seg + t, gy, gx0 + (i + 1) * seg - t, gy + gh }
+        if i < lit then on[#on + 1] = r else off[#off + 1] = r end
+      end
+      rects("FFFFFF", 0xE4, off); rects(col, 0, on)
+      if lead and lit < n then box(gx0 + lit * seg + t, gy, gx0 + (lit + 1) * seg - t, gy + gh, col, blink and 0x30 or 0x90) end
+      txt(x0, gy + gh / 2, 4, lf2, label, "FFFFFF", 0x70, "\\fsp2")
+      txt(x1, gy + gh / 2, 6, math.floor(u * 1.0), val, vcol or col, 0, "\\b1\\fsp1")
+    end
+    if B.fail then gauge(y, "SIGNAL", 0, ERR, "LOST", ERR)
+    elseif ready then gauge(y, "SIGNAL", 1, ACCENT, "LOCK")
+    else
+      local k = B.loaded and 0.82 or 0.72 * (1 - math.exp(-el / 1.3))
+      gauge(y, "SIGNAL", k, AMBER, string.format("%.1fS", el), AMBER, true)
+    end
+    y = y + gh + math.floor(u * 1.25)
+    local buf = B.loaded and mp.get_property_number("demuxer-cache-duration") or nil
+    if buf then gauge(y, "BUFFER", buf / 30, buf < 3 and AMBER or ACCENT, string.format("%.0fS", buf))
+    else gauge(y, "BUFFER", 0, "FFFFFF", "--", "FFFFFF") end
+    y = y + gh + math.floor(u * 1.5)
+    -- annunciators: dim = off, amber = pending, jade = on (one white blink the tick it lights)
+    local th = math.floor(math.min(u * 5.6, yb - y))
+    if th < u * 2.6 then return end
+    local ty = yb - th
+    local tw = (W - 2 * gap) / 3
+    if not B.lit or B.lit.t0 ~= B.t0 then B.lit = { t0 = B.t0 } end
+    local rel, relbig
+    if B.fail or ph ~= "launch" then rel = { "off", "HOLD" }
+    elseif tgo and s >= tgo then rel = { "on", "GO" }
+    elseif s < B.cd then rel = { "pend", tostring(3 - math.min(2, math.floor(s / (B.cd / 3)))) }; relbig = true
+    else rel = { "pend", "WAIT" } end
+    local tiles = {
+      { "MASTER ARM", (ph == "launch" and not B.fail) and { "on", "ON" } or { "off", "SAFE" } },
+      { "SEEKER", B.fail and { "err", "LOST" } or ready and { "on", "LOCK" } or { "pend", "SRCH" } },
+      { "RELEASE", rel },
+    }
+    for i, tl in ipairs(tiles) do
+      local a, st = x0 + (i - 1) * (tw + gap), tl[2][1]
+      local b, c = a + tw, ty + th
+      if st == "on" and not B.lit[i] then B.lit[i] = T elseif st ~= "on" then B.lit[i] = nil end
+      local fl = st == "on" and B.lit[i] and T - B.lit[i] < 0.09
+      local lc, vc, va
+      if st == "on" then
+        box(a, ty, b, c, fl and CORE or ACCENT, 0); lc, vc, va = INK, INK, 0
+      elseif st == "pend" then
+        box(a, ty, b, c, AMBER, 0xD8); frame(a, ty, b, c, AMBER, 0); lc, vc, va = AMBER, AMBER, (relbig and i == 3) and 0 or (blink and 0 or 0x50)
+      elseif st == "err" then
+        box(a, ty, b, c, ERR, 0xD8); frame(a, ty, b, c, ERR, 0); lc, vc, va = ERR, ERR, 0
+      else
+        frame(a, ty, b, c, "FFFFFF", 0xC0); lc, vc, va = "FFFFFF", "FFFFFF", 0xA8
+      end
+      local mx = (a + b) / 2
+      local lfs = math.floor(math.min(u * 0.82, tw / (#tl[1] * 0.6 + 2.2)))
+      txt(mx, ty + u * 0.55, 8, lfs, tl[1], lc, st == "off" and 0x90 or 0, "\\fsp1")
+      local big = (relbig and i == 3) and math.floor(math.min(th * 0.55, u * 2.4)) or math.floor(math.min(u * 1.5, tw / 4.2))
+      txt(mx, ty + th * 0.62, 5, big, tl[2][2], vc, va, "\\b1\\fsp2")
+    end
+  end
+  function B.draw()
+    if hud.skin == "300zx" or hud.skin == "golf2" then if B.ov then B.ov:remove() end; return end
+    B.ov_ass = assdraw.ass_new(); B.tick()
+  end
+  function B.tick()
+    if hud.skin == "300zx" or hud.skin == "golf2" then if B.ov then B.ov:remove() end; return end
+    local w, h = mp.get_osd_size()
+    if not w or w <= 0 then return end
+    local ass, g, T = B.ov_ass, prompt.layout(w, h), mp.get_time()
+    local ph, fs, t = B.phase, g.fs, g.t
+    local s = B.freeze or (T - (ph == "launch" and B.tF or B.t0))   -- phase clock (freeze: tests)
+    local el = ph == "launch" and (T - B.t0) or s                  -- since the link started loading
+    local ready = B.tr ~= nil
+    local sx0, sy0, sx1, sy1 = g.sx0, g.sy0, g.sx1, g.sy1
+    local cx, cy = math.floor((sx0 + sx1) / 2), math.floor((sy0 + sy1) / 2)
+    local function box(x0, y0, x1, y1, col, al)
+      if x1 <= x0 or y1 <= y0 or al >= 255 then return end
+      ass:new_event()
+      ass:append(string.format("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%02X&\\p1}", col, al))
+      ass:draw_start(); ass:rect_cw(math.floor(x0), math.floor(y0), math.floor(x1), math.floor(y1)); ass:draw_stop()
+    end
+    local function brk(x0, y0, x1, y1, th, len, col, al)      -- four square corner brackets
+      box(x0, y0, x0 + len, y0 + th, col, al); box(x0, y0, x0 + th, y0 + len, col, al)
+      box(x1 - len, y0, x1, y0 + th, col, al); box(x1 - th, y0, x1, y0 + len, col, al)
+      box(x0, y1 - th, x0 + len, y1, col, al); box(x0, y1 - len, x0 + th, y1, col, al)
+      box(x1 - len, y1 - th, x1, y1, col, al); box(x1 - th, y1 - len, x1, y1, col, al)
+    end
+    local function txt(x, y, an, f, s_, col, al, extra)
+      ass:new_event()
+      ass:append(string.format("{\\an%d\\pos(%d,%d)\\fn%s\\fs%d\\bord0\\shad0\\q2\\1c&H%s&\\1a&H%02X&%s}%s",
+        an, x, y, MONO, f, col, al, extra or "", (s_:gsub("[{}\\]", ""))))
+    end
+    -- launch timeline: tgo = WEAPONS FREE (countdown done and the picture in), then the expand
+    local tgo = (ph == "launch" and ready) and math.max(B.cd, B.tr + CRT - B.tF) or nil
+    local e = 0
+    if tgo and s >= tgo + GO then
+      if not B.live then                          -- release: it plays from here on
+        B.live = true; mp.input_disable_section(SEC); B.akey = nil
+        mp.set_property_bool("pause", false); B.pub("play")
+      end
+      e = math.max(0, math.min(1, (s - tgo - GO) / REV))
+    end
+    local sm = e * e * (3 - 2 * e)
+    local function lerp(a, b) return math.floor(a + (b - a) * sm + 0.5) end

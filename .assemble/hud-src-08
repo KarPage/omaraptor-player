@@ -1,0 +1,669 @@
+  if delta == 0 then return end
+  local now = mp.get_time()
+  local pos = mp.get_property_number("time-pos") or 0
+  local live = state.seek_step and volfx.kind == "seek" and volfx.fade > 0
+    and (now - (seekstep.t0 or -99)) < 1.2 and state.vdrag ~= "ttape"
+  if live then
+    seekstep.acc = seekstep.acc + delta
+  else
+    seekstep.acc, seekstep.from = delta, math.max(0, pos - delta)
+  end
+  seekstep.t0 = now
+  state.seek_step, state.seek_from, state.seek_tgt = true, seekstep.from, pos
+  vol_pop("seek")
+end
+mp.add_timeout(1.5, function() volfx.ready = true end)   -- not for the startup values
+
+-- System volume: read/write PipeWire via wpctl, poll only while the HUD is visible.
+-- Keyboard, the Keychron volume knob (same XF86Audio* binds, repeating), and HUD
+-- buttons all change the default sink; the readout rolls through intermediate
+-- values. Clicks are debounced so a fast spin does not machine-gun.
+function sysvol.parse(out)
+  if not out then return end
+  local v = tonumber(out:match("Volume:%s*([%d.]+)"))
+  if not v then return end
+  local vol = math.floor(v * 100 + 0.5)
+  if vol < 0 then vol = 0 end
+  return vol, out:find("%[MUTED%]", 1, true) ~= nil
+end
+function sysvol.read()
+  local r = mp.command_native({
+    name = "subprocess", playback_only = false, capture_stdout = true, capture_stderr = true,
+    args = { "wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@" } })
+  if not r or r.error or (r.status and r.status ~= 0) then return end
+  return sysvol.parse(r.stdout or "")
+end
+function sysvol.write(vol, muted)
+  vol = math.max(0, math.min(100, math.floor((vol or 0) + 0.5)))
+  mp.command_native_async({
+    name = "subprocess", playback_only = false, detach = true, capture_stdout = true, capture_stderr = true,
+    args = { "wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", muted and "1" or "0" } }, function() end)
+  if not muted then
+    mp.command_native_async({
+      name = "subprocess", playback_only = false, detach = true, capture_stdout = true, capture_stderr = true,
+      args = { "wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", string.format("%d%%", vol) } }, function() end)
+  end
+end
+function sysvol.click()
+  if not opts.volume_click then return end
+  if not state.visible then return end
+  local now = mp.get_time()
+  if now - (sysvol.last_click or 0) < sysvol.click_gap then return end
+  sysvol.last_click = now
+  local path = sysvol.click_path
+  if not path then
+    path = (mp.get_property("config-dir") or "") .. "/sounds/vol-click.wav"
+    sysvol.click_path = path
+  end
+  mp.command_native_async({
+    name = "subprocess", playback_only = false, detach = true, capture_stdout = true, capture_stderr = true,
+    args = { "pw-play", "--volume=0.22", path } }, function() end)
+end
+function sysvol.stop_anim()
+  if sysvol.anim then sysvol.anim:kill(); sysvol.anim = nil end
+end
+function sysvol.tick_anim()
+  local s, t = sysvol.shown, sysvol.target
+  if s == t then sysvol.stop_anim(); refresh(); return end
+  -- Catch up on a fast knob burst so the roll stays short, but still steps the digits.
+  local gap = math.abs(t - s)
+  local step = 1
+  if gap > 20 then step = 3 elseif gap > 10 then step = 2 end
+  if s < t then sysvol.shown = math.min(t, s + step) else sysvol.shown = math.max(t, s - step) end
+  sysvol.click()
+  refresh()
+  if sysvol.shown == t then sysvol.stop_anim() end
+  if sysvol.publish then sysvol.publish() end
+end
+function sysvol.aim(vol, muted, animate)
+  if muted ~= nil then sysvol.muted = muted end
+  vol = math.max(0, vol or 0)
+  sysvol.vol = vol
+  sysvol.target = vol
+  if not animate then
+    sysvol.stop_anim()
+    sysvol.shown = vol
+    refresh()
+    return
+  end
+  if sysvol.shown == vol then refresh(); return end
+  if not sysvol.anim then
+    -- ~16 ms/step; big bursts step by 2-3 so a knob spin finishes quickly
+    sysvol.anim = mp.add_periodic_timer(sysvol.step_dt, sysvol.tick_anim)
+  end
+end
+function sysvol.publish()
+  mp.set_property_native("user-data/omaraptor-sysvol", {
+    vol = sysvol.vol, shown = sysvol.shown, target = sysvol.target,
+    muted = sysvol.muted, hud_muted = sysvol.muted_hud() and true or false,
+  })
+end
+function sysvol.apply(vol, animate)
+  -- HUD set: cap like Omarchy keys (0-100) and unmute on a volume change
+  vol = math.max(0, math.min(100, math.floor((vol or 0) + 0.5)))
+  sysvol.hold = mp.get_time() + 0.35   -- ignore poll until wpctl settles, so a roll is not reversed
+  sysvol.write(vol, false)
+  sysvol.aim(vol, false, animate and true or false)
+  sysvol.publish()
+end
+function sysvol.nudge(delta)
+  local cur = sysvol.vol or sysvol.shown or 0
+  sysvol.apply(cur + delta, true)
+end
+function sysvol.toggle()
+  -- Clipboard-start still mutes this window only; the first press unmutes mpv.
+  if mp.get_property_bool("mute") then
+    mp.set_property_bool("mute", false)
+    sysvol.publish()
+    refresh()
+    return
+  end
+  local muted = not sysvol.muted
+  sysvol.hold = mp.get_time() + 0.35
+  sysvol.write(sysvol.vol, muted)
+  sysvol.muted = muted
+  sysvol.publish()
+  refresh()
+end
+function sysvol.poll_once()
+  if mp.get_time() < (sysvol.hold or 0) then return end
+  local vol, muted = sysvol.read()
+  if vol == nil then return end
+  if vol == sysvol.vol and muted == sysvol.muted then
+    sysvol.publish()
+    return
+  end
+  local changed_vol = vol ~= sysvol.vol
+  sysvol.aim(vol, muted, changed_vol)
+  sysvol.publish()
+end
+function sysvol.start()
+  sysvol.poll_once()
+  if not sysvol.poll then
+    sysvol.poll = mp.add_periodic_timer(0.25, sysvol.poll_once)
+  else
+    sysvol.poll:resume()
+  end
+end
+function sysvol.stop()
+  if sysvol.poll then sysvol.poll:kill(); sysvol.poll = nil end
+  -- Snap the last value; no clicks while the HUD is hidden
+  sysvol.stop_anim()
+  sysvol.shown = sysvol.target or sysvol.shown
+end
+function ytvol.stop_anim()
+  if ytvol.anim then ytvol.anim:kill(); ytvol.anim = nil end
+end
+function ytvol.tick_anim()
+  local s, t = ytvol.shown, ytvol.target
+  if s == t then ytvol.stop_anim(); refresh(); return end
+  local gap = math.abs(t - s)
+  local step = 1
+  if gap > 20 then step = 3 elseif gap > 10 then step = 2 end
+  if s < t then ytvol.shown = math.min(t, s + step) else ytvol.shown = math.max(t, s - step) end
+  sysvol.click()
+  refresh()
+  if ytvol.shown == t then ytvol.stop_anim() end
+  if ytvol.publish then ytvol.publish() end
+end
+function ytvol.aim(vol, muted, animate)
+  if muted ~= nil then ytvol.muted = muted end
+  vol = math.max(0, math.min(100, vol or 0))
+  ytvol.vol = vol
+  ytvol.target = vol
+  if not animate then
+    ytvol.stop_anim()
+    ytvol.shown = vol
+    refresh()
+    return
+  end
+  if ytvol.shown == vol then refresh(); return end
+  if not ytvol.anim then
+    ytvol.anim = mp.add_periodic_timer(sysvol.step_dt, ytvol.tick_anim)
+  end
+end
+function ytvol.publish()
+  mp.set_property_native("user-data/omaraptor-ytvol", {
+    vol = ytvol.vol, shown = ytvol.shown, target = ytvol.target,
+    muted = ytvol.muted, hud_muted = ytvol.muted_hud() and true or false,
+  })
+end
+function ytvol.apply(vol, animate)
+  vol = math.max(0, math.min(100, math.floor((vol or 0) + 0.5)))
+  mp.set_property_number("volume", vol)
+  if vol > 0 then mp.set_property_bool("mute", false); ytvol.muted = false end
+  ytvol.aim(vol, ytvol.muted, animate and true or false)
+  ytvol.publish()
+  if vol_pop then vol_pop() end
+end
+function ytvol.nudge(delta)
+  local cur = ytvol.vol or ytvol.shown or 0
+  ytvol.apply(cur + delta, true)
+end
+function ytvol.toggle()
+  local muted = not ytvol.muted_hud()
+  mp.set_property_bool("mute", muted)
+  ytvol.muted = muted
+  ytvol.publish()
+  refresh(); if vol_pop then vol_pop() end
+end
+function ytvol.sync(v)
+  local vol = math.max(0, math.min(100, math.floor((v or mp.get_property_number("volume") or 100) + 0.5)))
+  local muted = mp.get_property_bool("mute") and true or false
+  if vol == ytvol.vol and muted == ytvol.muted and ytvol.shown == vol then
+    ytvol.publish(); return
+  end
+  local changed_vol = vol ~= ytvol.vol
+  ytvol.aim(vol, muted, changed_vol)
+  ytvol.publish()
+  if changed_vol or muted ~= ytvol.muted then
+    if vol_pop then vol_pop() end
+  end
+end
+
+mp.observe_property("mute", "bool", function(_, m)
+  ytvol.muted = m and true or false
+  ytvol.publish()
+  refresh(); if vol_pop then vol_pop() end
+end)
+mp.observe_property("fullscreen", "bool", function(...) refresh(...); remfx.sync() end)   -- swaps the fullscreen button icon; LIVE tape clock
+mp.observe_property("volume", "number", function(_, v)
+  if v then ytvol.sync(v) end
+end)
+mp.add_timeout(0.05, function()
+  ytvol.sync(mp.get_property_number("volume") or 100)
+end)
+mp.observe_property("duration", "number", refresh)
+mp.observe_property("speed", "number", function() refresh(); vol_pop("spd") end)
+mp.observe_property("loop-file", "native", function() refresh(); vol_pop("loop") end)
+mp.observe_property("paused-for-cache", "bool", function(_, v) if v then vol_pop("link") end end)   -- stall: BUFFERING
+info_pop = function(kind) vol_pop(kind) end
+
+-- audio signal meter feed ----------------------------------------------------------------------
+-- astats on a labelled af (added at load, never touches mpv.conf); reset=3 ~ 60 ms windows.
+local EQ_AF = "@ytfeq:lavfi=[astats=metadata=1:reset=2:measure_perchannel=Peak_level:measure_overall=RMS_level]"
+local EQ_DROP = true                 -- LIGHT removes the astats filter (restored on FULL)
+local function eq_has_af()
+  for _, f in ipairs(mp.get_property_native("af") or {}) do if f.label == "ytfeq" then return true end end
+  return false
+end
+if opts.eq and not (hud.light and EQ_DROP) and not eq_has_af() then mp.commandv("af", "add", EQ_AF) end
+local function eq_db(v) v = tonumber(v); if not v or v ~= v or v < -90 then return -90 end; return v end
+local function linkh_tick(now)
+  if now - linkh.t < 0.24 then return false end
+  linkh.t = now
+  local c = mp.get_property_bool("demuxer-via-network") and (mp.get_property_number("demuxer-cache-duration") or 0) or 60
+  linkh[#linkh + 1] = c
+  if #linkh > 120 then table.remove(linkh, 1) end
+  return true
+end
+local function eq_tick()
+  eq.n = (eq.n or 0) + 1
+  local now = mp.get_time()
+  if not state.visible and state.fade <= 0 then linkh_tick(now); return end
+  local dt = eq.t > 0 and math.min(0.2, now - eq.t) or 0; eq.t = now
+  local md = mp.get_property_native("af-metadata/ytfeq")
+  local audio = mp.get_property_native("current-tracks/audio") ~= nil
+  local idle = mp.get_property_bool("pause") or mp.get_property_bool("paused-for-cache")   -- mute: keeps measuring (pre-mute af)
+  eq.have = audio and (eq.have or (md ~= nil and next(md) ~= nil))
+  local tgt = { -90, -90, -90 }
+  if md and not idle then
+    local l = eq_db(md["lavfi.astats.1.Peak_level"])
+    local r2 = md["lavfi.astats.2.Peak_level"] and eq_db(md["lavfi.astats.2.Peak_level"]) or l
+    tgt = { l, r2, eq_db(md["lavfi.astats.Overall.RMS_level"]) }
+  end
+  local busy = false
+  for i = 1, 3 do
+    if tgt[i] >= eq.lv[i] then eq.lv[i] = tgt[i] else eq.lv[i] = math.max(tgt[i], eq.lv[i] - 54 * dt) end
+    if eq.lv[i] >= eq.pk[i] then eq.pk[i], eq.pkt[i] = eq.lv[i], now
+    elseif now - eq.pkt[i] > 0.6 then eq.pk[i] = math.max(-90, eq.pk[i] - 30 * dt) end
+    if eq.pk[i] > -43 then busy = true end
+  end
+  local lk_new = linkh_tick(now)
+  if state.fade > 0 and state.panel and ((busy or eq.was_busy) and state.panel.eq or (lk_new and state.panel.rhero)) then want() end
+  eq.was_busy = busy
+end
+-- 25 Hz while the bar is up; hidden: 4 Hz, BUFFER history only (no meter / property churn)
+if opts.eq then eq.timer = mp.add_periodic_timer(1 / 25, eq_tick) end
+function eq.rate(up)
+  if not eq.timer then return end
+  -- 300ZX draws its own signal. Leave the F-22 meter timer dead until
+  -- the skin switches back and show() calls eq.rate again.
+  if hud.skin == "300zx" or hud.skin == "golf2" then eq.timer:kill(); return end
+  if hud.light then eq.timer:kill(); return end      -- LIGHT: no meter, no BUFFER history
+  local want_t = up and 1 / 25 or 0.25
+  if eq.timer.timeout ~= want_t or not eq.timer:is_enabled() then
+    eq.timer:kill(); eq.timer.timeout = want_t; eq.t = 0; eq.timer:resume()
+  end
+end
+eq.rate(state.visible)
+set_light = function(on, pop)
+  on = on and true or false
+  local changed = on ~= hud.light
+  hud.light = on
+  if on then
+    if fpm.timer then fpm.timer:kill(); fpm.timer = nil end
+    marquee_run(false)
+    eq.have = false
+    if opts.eq and EQ_DROP and eq_has_af() then mp.commandv("af", "remove", "@ytfeq") end
+  elseif opts.eq and EQ_DROP and not eq_has_af() then mp.commandv("af", "add", EQ_AF) end
+  eq.rate(state.visible)
+  remfx.sync()
+  hud.tkey = nil
+  mp.set_property_native("user-data/omaraptor-hud-mode", on and "light" or "full")
+  if changed or pop then
+    if state.visible then render(); set_section(true) else refresh() end
+  end
+  if pop and info_pop then info_pop("hud") end
+end
+mp.set_property_native("user-data/omaraptor-hud-mode", hud.light and "light" or "full")
+-- MASTER ARM / STAND DOWN panel ------------------------------------------------------------
+-- H or the HUD tile opens it. CRUISE -> COMBAT: guarded switch (click 1 lifts the guard, click 2 /
+-- drag up flips it), "COMBAT MODE ENGAGED", HUD powers on staggered over 0.5 s. COMBAT -> CRUISE:
+-- single toggle, "CRUISE MODE". Enter confirms; Esc / H / click outside / 5 s cancels.
+-- Timers exist only while the panel or its flash / power-on runs.
+do
+local ARM_SECTION = "omaraptor-hud-arm"
+local arm_ov = mp.create_osd_overlay("ass-events")
+arm_ov.z = 30
+local arm = { open = false }
+local function arm_kill()
+  for _, k in ipairs({ "to", "ft", "bt", "dt" }) do if arm[k] then arm[k]:kill(); arm[k] = nil end end
+end
+local function arm_geom(w, h)
+  local u = math.floor(math.max(20, math.min(38, h * 0.075)) * opts.size + 0.5)
+  if mp.get_property_bool("fullscreen") then u = math.floor(math.max(28, math.min(62, h * 0.030)) * opts.size + 0.5) end
+  local pw, ph = math.floor(u * 10), math.floor(u * 7.4)
+  local g = { u = u, x = math.floor((w - pw) / 2), y = math.floor((h - ph) / 2), w = pw, h = ph }
+  local sw, sh = math.floor(u * 1.5), math.floor(u * 2.3)
+  g.sw = { x = math.floor((w - sw) / 2), y = g.y + math.floor(u * 1.55), w = sw, h = sh }
+  local gp = math.max(3, math.floor(u * 0.14))
+  g.gd = { x = g.sw.x - gp, y = g.sw.y - gp, w = sw + 2 * gp, h = sh + 2 * gp }       -- closed guard cover
+  return g
+end
+local function draw_arm()
+  local w, h = mp.get_osd_size()
+  if not arm.open or not w or w <= 0 then arm_ov:remove(); return end
+  local saved = state.fade; state.fade = 1
+  local g = arm_geom(w, h); arm.g = g
+  local u, x0, y0, pw, ph = g.u, g.x, g.y, g.w, g.h
+  local pad, fs = math.floor(u * 0.45), math.max(10, math.floor(u * 0.42 + 0.5))
+  local ass = assdraw.ass_new()
+  local combat = arm.target == "combat"
+  shape(ass, INK, 0x28, function(d) d:rect_cw(x0, y0, x0 + pw, y0 + ph) end)
+  shape(ass, "FFFFFF", 0xF6, function(d) for y = y0 + 2, y0 + ph - 2, 3 do d:rect_cw(x0 + 1, y, x0 + pw - 1, y + 1) end end)
+  shape(ass, AMBER, 0x40, function(d) outline(d, x0, y0, pw, ph, 1) end)
+  shape(ass, AMBER, 0x00, function(d) ticks(d, x0, y0, pw, ph, 2, math.floor(u * 0.5)) end)
+  local hy = y0 + pad + math.floor(fs * 0.5)
+  mtext(ass, x0 + pad, hy, fs, "FFFFFF", 0x58, combat and "ARM PANEL" or "HUD PANEL", 4, "\\fsp3")
+  mtext(ass, x0 + pw - pad, hy, fs, AMBER, 0x10, combat and "CRUISE > COMBAT" or "COMBAT > CRUISE", 6, "\\fsp2")
+  shape(ass, AMBER, 0xA0, function(d) d:rect_cw(x0 + pad, hy + fs, x0 + pw - pad, hy + fs + 1) end)
+  local r, up = g.sw, arm.flipped
+  if combat then up = arm.flipped else up = not arm.flipped end            -- STAND DOWN starts armed (up)
+  -- side lamps: SAFE (lever down) | ARM (lever up)
+  local lq = math.floor(u * 0.32)
+  local function lamp(cx, txt, on, col)
+    local ly = r.y + math.floor(r.h / 2)
+    shape(ass, on and col or "FFFFFF", on and 0x00 or 0xB0, function(d) d:rect_cw(cx - lq / 2, ly - lq - 2, cx + lq / 2, ly - 2) end)
+    mtext(ass, cx, ly + math.floor(fs * 0.7), math.floor(fs * 0.85), on and col or "FFFFFF", on and 0x00 or 0x70, txt, 5, "\\fsp2")
+  end
+  lamp(r.x - math.floor(u * 1.5), "SAFE", not up, ACCENT)
+  lamp(r.x + r.w + math.floor(u * 1.5), "ARM", up, AMBER)
+  -- switch housing, slot, lever (square knob on a shaft)
+  shape(ass, INK, 0x00, function(d) d:rect_cw(r.x, r.y, r.x + r.w, r.y + r.h) end)
+  shape(ass, "FFFFFF", 0x60, function(d) outline(d, r.x, r.y, r.w, r.h, 1) end)
+  local sx, slw = math.floor(r.x + r.w / 2), math.max(3, math.floor(r.w * 0.16))
+  local m = math.floor(r.h * 0.12)
+  shape(ass, "FFFFFF", 0xC8, function(d) d:rect_cw(sx - slw, r.y + m, sx + slw, r.y + r.h - m) end)
+  local kq = math.floor(r.w * 0.56)
+  local ky = up and (r.y + m) or (r.y + r.h - m - kq)
+  local kc = up and AMBER or ACCENT
+  shape(ass, kc, 0x50, function(d) d:rect_cw(sx - 1, math.floor(r.y + r.h / 2), sx + 2, ky + (up and kq or 0)) end)
+  shape(ass, kc, 0x00, function(d) d:rect_cw(sx - kq / 2, ky, sx + kq / 2, ky + kq) end, 1, INK, 0x00)
+  shape(ass, INK, 0x30, function(d) for i = 1, 3 do local y = ky + math.floor(kq * i / 4); d:rect_cw(sx - kq / 2 + 3, y, sx + kq / 2 - 3, y + 1) end end)
+  -- guard cover (COMBAT only): closed = hazard plate over the switch; open = flipped up above it
+  if combat then
+    local gd = g.gd
+    if not arm.guard then
+      shape(ass, AMBER, 0x30, function(d) d:rect_cw(gd.x, gd.y, gd.x + gd.w, gd.y + gd.h) end)
+      local st = math.max(3, math.floor(gd.h / 9))
+      shape(ass, INK, 0x10, function(d) for y = gd.y + st, gd.y + gd.h - st, 2 * st do d:rect_cw(gd.x + 2, y, gd.x + gd.w - 2, y + st) end end)
+      shape(ass, AMBER, 0x00, function(d) outline(d, gd.x, gd.y, gd.w, gd.h, 2) end)
+      local tw = math.floor(fs * 3.6)
+      shape(ass, INK, 0x00, function(d) d:rect_cw(gd.x + gd.w / 2 - tw / 2, gd.y + gd.h / 2 - fs * 0.7, gd.x + gd.w / 2 + tw / 2, gd.y + gd.h / 2 + fs * 0.7) end)
+      mtext(ass, math.floor(gd.x + gd.w / 2), math.floor(gd.y + gd.h / 2), math.floor(fs * 0.9), AMBER, 0x00, "GUARD", 5, "\\b1\\fsp2")
+    else
+      local th = math.max(4, math.floor(u * 0.26))
+      local gy = gd.y - th - math.floor(u * 0.12)
+      shape(ass, AMBER, 0x30, function(d) d:rect_cw(gd.x, gy, gd.x + gd.w, gy + th) end)
+      shape(ass, INK, 0x10, function(d) local st = math.max(3, math.floor(gd.w / 9))
+        for x = gd.x + st, gd.x + gd.w - st, 2 * st do d:rect_cw(x, gy + 1, x + st, gy + th - 1) end end)
+      shape(ass, AMBER, 0x00, function(d) outline(d, gd.x, gy, gd.w, th, 1); d:rect_cw(gd.x, gd.y - 2, gd.x + gd.w, gd.y) end)  -- plate + hinge
+    end
+  end
+  -- title / flash / hint
+  local ty = r.y + r.h + math.floor(u * 0.95)
+  local fl = arm.flash
+  if fl then
+    local t = mp.get_time() - fl.t0
+    local vis = t > 0.45 or math.floor(t * 10) % 2 == 0                 -- 2 quick blinks, then steady
+    if vis then neon(ass, math.floor(w / 2), ty, math.floor(u * 0.66), fl.txt, 5, "", nil, ACCENT) end
+    mtext(ass, math.floor(w / 2), y0 + ph - pad, math.floor(fs * 0.85), "FFFFFF", 0x50, fl.sub, 2, "\\fsp2")
+  else
+    neon(ass, math.floor(w / 2), ty, math.floor(u * 0.78), combat and "MASTER ARM" or "STAND DOWN", 5, "", nil, AMBER, "C8E6F0")
+    local hint = combat and (arm.guard and "CLICK / DRAG UP: ARM  ·  ESC" or "CLICK: LIFT GUARD  ·  ENTER  ·  ESC")
+      or "CLICK: SAFE  ·  ENTER  ·  ESC"
+    mtext(ass, math.floor(w / 2), y0 + ph - pad, math.floor(fs * 0.85), "FFFFFF", 0x50, hint, 2, "\\fsp2")
+  end
+  state.fade = saved
+  arm_ov.res_x, arm_ov.res_y, arm_ov.data = w, h, ass.text
+  arm_ov:update()
+  mp.set_property_native("user-data/omaraptor-hud-arm", { open = true, target = arm.target, guard = arm.guard or false,
+    flipped = arm.flipped or false, flash = fl and fl.txt or "", sw = g.sw, guard_box = g.gd,
+    panel = { x = g.x, y = g.y, w = g.w, h = g.h } })
+end
+local function arm_close()
+  if not arm.open then return end
+  arm_kill(); arm.open = false; arm.flash = nil
+  mp.input_disable_section(ARM_SECTION)
+  arm_ov:remove()
+  mp.set_property_native("user-data/omaraptor-hud-arm", { open = false })
+end
+local function arm_rearm()            -- 5 s inactivity cancels (not once the switch is thrown)
+  if arm.to then arm.to:kill() end
+  arm.to = mp.add_timeout(5, function() arm.to = nil; if not arm.flipped then arm_close() end end)
+end
+local function power_on()             -- COMBAT: staggered power-on, ~0.5 s, then the scope's intro blink
+  hud.boot = mp.get_time()
+  if arm.bt then arm.bt:kill() end
+  arm.bt = mp.add_periodic_timer(1 / 30, function()
+    if mp.get_time() - hud.boot >= 0.5 then
+      arm.bt:kill(); arm.bt = nil; hud.boot = nil
+      fpm_flash(mp.get_property_bool("pause"))
+    end
+    if state.visible or state.fade > 0 then want() end
+  end)
+end
+local function arm_flip()
+  if arm.flipped then return end
+  arm.flipped = true
+  if arm.to then arm.to:kill(); arm.to = nil end
+  local combat = arm.target == "combat"
+  arm.flash = { t0 = mp.get_time(), txt = combat and "COMBAT MODE ENGAGED" or "CRUISE MODE",
+    sub = combat and "HUD POWER ON" or "HUD STRIPPED  ·  LOW POWER" }
+  if combat then set_light(false, false); power_on() else set_light(true, false) end
+  show()
+  draw_arm()
+  arm.ft = mp.add_periodic_timer(1 / 20, function()                -- flash, then the panel closes
+    local t = mp.get_time() - arm.flash.t0
+    if t >= 0.95 then arm_close() else draw_arm() end
+  end)
+end
+local function arm_open()
+  if hud.card_off then hud.card_off() end
+  arm_kill()
+  arm.open, arm.target, arm.guard, arm.flipped, arm.flash = true, hud.light and "combat" or "cruise", false, false, nil
+  local w, h = mp.get_osd_size()
+  mp.set_mouse_area(0, 0, w or 10000, h or 10000, ARM_SECTION)
+  mp.input_disable_section(ARM_SECTION); mp.input_enable_section(ARM_SECTION)   -- on top of bar / tips / video
+  arm_rearm(); show(); draw_arm()
+end
+arm_toggle = function()
+  local mod = hud.active_mod()
+  if mod and mod.toggle_mode then mod.toggle_mode(); return end
+  if arm.open then arm_close() else arm_open() end
+end
+local function arm_enter()
+  if not arm.open or arm.flipped then return end
+  if arm.target == "combat" and not arm.guard then
+    arm.guard = true; draw_arm()
+    arm.dt = mp.add_timeout(0.18, function() arm.dt = nil; arm_flip() end)   -- guard up, then the switch
+  else arm_flip() end
+end
+local function arm_press(x, y)
+  if not arm.open or arm.flipped or not arm.g then return end
+  local g, pad = arm.g, math.floor(arm.g.u * 0.3)
+  local function within(r) return x >= r.x - pad and x < r.x + r.w + pad and y >= r.y - pad * 2 and y < r.y + r.h + pad end
+  if not inside(g, x, y) then arm_close(); return end                  -- click outside: cancel
+  arm_rearm()
+  if arm.target == "combat" and not arm.guard then
+    if within(g.gd) then arm.guard = true; draw_arm() end
+  elseif within(g.sw) then arm_flip() end                               -- press (or the start of a drag up) flips
+end
+mp.add_key_binding(nil, "arm-click", function(e)
+  if e.event ~= "down" and e.event ~= "press" then return end
+  local m = mp.get_property_native("mouse-pos")
+  if m then arm_press(m.x, m.y) end
+end, { complex = true })
+mp.add_key_binding(nil, "arm-cancel", arm_close)
+mp.add_key_binding(nil, "arm-enter", arm_enter)
+mp.input_define_section(ARM_SECTION,
+  "MBTN_LEFT script-binding " .. me .. "/arm-click\n" ..
+  "MBTN_LEFT_DBL script-binding " .. me .. "/nop\n" ..
+  "MBTN_RIGHT script-binding " .. me .. "/arm-cancel\n" ..
+  "ESC script-binding " .. me .. "/arm-cancel\n" ..
+  "H script-binding " .. me .. "/arm-cancel\n" ..
+  "h script-binding " .. me .. "/arm-cancel\n" ..
+  "ENTER script-binding " .. me .. "/arm-enter\n" ..
+  "KP_ENTER script-binding " .. me .. "/arm-enter\n" ..
+  "SPACE script-binding " .. me .. "/arm-enter\n", "force")
+mp.add_key_binding("H", "hud-mode", arm_toggle)
+mp.add_key_binding("h", "hud-mode-h", arm_toggle)
+mp.register_script_message("hud-arm-at", function(xy)            -- tests: a press at "x y" on the panel
+  local x, y = (xy or ""):match("(%-?%d+)%s+(%-?%d+)")
+  if x then arm_press(tonumber(x), tonumber(y)) end
+end)
+mp.observe_property("osd-dimensions", "native", function()
+  if arm.open then local w, h = mp.get_osd_size(); mp.set_mouse_area(0, 0, w or 10000, h or 10000, ARM_SECTION); draw_arm() end
+end)
+end
+mp.register_script_message("hud-mode", function(m)     -- full | light | toggle (IPC / tests)
+  set_light(m == "light" or (m ~= "full" and not hud.light), true)
+end)
+mp.observe_property("osd-dimensions", "native", function()
+  if state.visible then render(); set_section(true) else refresh() end
+  if tips_open then
+    local w, h = mp.get_osd_size()
+    mp.set_mouse_area(0, 0, w, h, TIPS_SECTION)
+    render_tips()
+  end
+end)
+
+-- link prompt (empty "omaraptor new" windows) ----------------------------------------------------
+-- mpv's console line editor: Ctrl+V and Shift+Insert paste (Omarchy's Super+V sends Ctrl+V);
+-- Ctrl+Shift+V is added here. A pasted valid link starts at once, MUTED (this window only; the
+-- HUD speaker unmutes). Enter plays a typed link (sound as usual), Esc closes the empty window.
+local input_ok, input = pcall(require, "mp.input")
+local prompt = { open = false, text = "", reopen = nil, submitted = false, msg = nil }
+local hint_ov = mp.create_osd_overlay("ass-events")
+hint_ov.z = 10     -- over mpv's console line (we draw the field ourselves), under the HUD (z 20)
+local function idle_empty() return idle_empty_now() end
+local blink = { on = true, timer = nil }
+-- cockpit console (home screen + boot sequence share one layout) ---------------------------------
+-- A framed panel: header + status lamp, a 16:9 "screen" (the video plays inside it during boot),
+-- a log column, the link bar and a key footer. Pure ASS shapes, drawn only on change (idle: the
+-- 2 Hz cursor blink) or by the short boot timer.
+function prompt.layout(w, h)
+  local g = { w = w, h = h }
+  local fs = math.max(11, math.floor(math.min(h * 0.042, w * 0.024)))
+  local pad = math.floor(fs * 0.9)
+  g.fs, g.pad, g.t = fs, pad, math.max(1, math.floor(math.min(w, h) / 360 + 0.5))
+  g.px0, g.py0 = math.floor(w * 0.05), math.floor(h * 0.07)
+  g.px1, g.py1 = w - g.px0, h - g.py0
+  g.hy = g.py0 + math.floor(fs * 1.5)
+  g.footy = g.py1 - math.floor(fs * 0.95)
+  g.bh = math.floor(fs * 2.1)
+  g.bx0, g.bx1 = g.px0 + pad, g.px1 - pad
+  g.by0 = g.footy - math.floor(fs * 0.95) - g.bh
+  g.by1 = g.by0 + g.bh
+  local top, bot = g.py0 + math.floor(fs * 2.7), g.by0 - math.floor(fs * 0.8)
+  local sw = math.min((g.px1 - g.px0 - pad * 3) * 0.62, (bot - top) * 16 / 9)
+  local sh = sw * 9 / 16
+  g.sx0 = g.px0 + pad; g.sx1 = math.floor(g.sx0 + sw)
+  g.sy0 = math.floor(top + (bot - top - sh) / 2); g.sy1 = math.floor(g.sy0 + sh)
+  g.lx, g.ly0, g.lx1 = g.sx1 + pad, top, g.px1 - pad
+  g.lf = math.max(10, math.floor(fs * 0.62))
+  return g
+end
+-- o: fade (alpha added to all, 0 solid), hole {x0,y0,x1,y1} (left open for the video), fill (idle
+-- screen), label/sub (screen text), scan (scanline alpha), lines ({{txt,col,al}..}),
+-- bar (segments), barcol, status, lamp (colour or nil), foot (segments)
+function prompt.panel(ass, g, o)
+  local fa, t, fs = o.fade or 0, g.t, g.fs
+  local function A(al) return math.min(255, al + fa) end
+  local function box(x0, y0, x1, y1, col, al)
+    if x1 <= x0 or y1 <= y0 or A(al) >= 255 then return end
+    ass:new_event()
+    ass:append(string.format("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%02X&\\p1}", col, A(al)))
+    ass:draw_start(); ass:rect_cw(x0, y0, x1, y1); ass:draw_stop()
+  end
+  local function frame(x0, y0, x1, y1, th, col, al)
+    box(x0, y0, x1, y0 + th, col, al); box(x0, y1 - th, x1, y1, col, al)
+    box(x0, y0 + th, x0 + th, y1 - th, col, al); box(x1 - th, y0 + th, x1, y1 - th, col, al)
+  end
+  local function brackets(x0, y0, x1, y1, th, len, col, al)
+    box(x0, y0, x0 + len, y0 + th, col, al); box(x0, y0, x0 + th, y0 + len, col, al)
+    box(x1 - len, y0, x1, y0 + th, col, al); box(x1 - th, y0, x1, y0 + len, col, al)
+    box(x0, y1 - th, x0 + len, y1, col, al); box(x0, y1 - len, x0 + th, y1, col, al)
+    box(x1 - len, y1 - th, x1, y1, col, al); box(x1 - th, y1 - len, x1, y1, col, al)
+  end
+  local function segs(list)
+    local s = ""
+    for _, p in ipairs(list) do
+      s = s .. string.format("{\\1c&H%s&\\1a&H%02X&}", p[2] or "FFFFFF", A(p[3] or 0)) .. (p[1]:gsub("[{}\\]", ""))
+    end
+    return s
+  end
+  local function txt(x, y, an, f, list, extra)
+    if fa >= 250 then return end
+    ass:new_event()
+    ass:append(string.format("{\\an%d\\pos(%d,%d)\\fn%s\\fs%d\\bord0\\shad0\\q2\\fsp1%s}", an, x, y, MONO, f, extra or "") .. segs(list))
+  end
+  local w, h, hl = g.w, g.h, o.hole
+  if hl then   -- ink all round the open screen
+    box(0, 0, w, hl[2], INK, 0); box(0, hl[4], w, h, INK, 0)
+    box(0, hl[2], hl[1], hl[4], INK, 0); box(hl[3], hl[2], w, hl[4], INK, 0)
+  else box(0, 0, w, h, INK, 0) end
+  frame(g.px0, g.py0, g.px1, g.py1, t, ACCENT, 0x90)
+  brackets(g.px0, g.py0, g.px1, g.py1, t * 2, math.floor(fs * 1.4), ACCENT, 0x10)
+  txt(g.px0 + g.pad, g.hy, 4, math.floor(fs * 0.8), { { "OMARAPTOR", ACCENT, 0 }, { " PLAYER", "FFFFFF", 0x30 } }, "\\fsp3")
+  local ls = math.floor(fs * 0.55)
+  if o.lamp then box(g.px1 - g.pad - ls, g.hy - ls / 2, g.px1 - g.pad, g.hy + ls / 2, o.lamp, 0) end
+  txt(g.px1 - g.pad - ls - math.floor(fs * 0.5), g.hy, 6, g.lf, { { o.status or "", o.statcol or "FFFFFF", 0x10 } }, "\\fsp2")
+  box(g.px0 + g.pad, g.hy + math.floor(fs * 0.75), g.px1 - g.pad, g.hy + math.floor(fs * 0.75) + t, ACCENT, 0xB0)
+  -- screen
+  local sx0, sy0, sx1, sy1 = g.sx0, g.sy0, g.sx1, g.sy1
+  frame(sx0 - 2 * t, sy0 - 2 * t, sx1 + 2 * t, sy1 + 2 * t, t, ACCENT, 0x70)
+  brackets(sx0 - 3 * t, sy0 - 3 * t, sx1 + 3 * t, sy1 + 3 * t, t * 2, math.floor(fs * 0.8), ACCENT, 0x00)
+  if o.fill then box(sx0, sy0, sx1, sy1, "070A06", 0) end
+  if o.scan and A(o.scan) < 255 then      -- one shape event for every line
+    ass:new_event()
+    ass:append(string.format("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%02X&\\p1}", o.scancol or "000000", A(o.scan)))
+    ass:draw_start()
+    for y = sy0, sy1 - t, 3 * t do ass:rect_cw(sx0, y, sx1, y + t) end
+    ass:draw_stop()
+  end
+  if o.label then
+    local cx, cy = math.floor((sx0 + sx1) / 2), math.floor((sy0 + sy1) / 2)
+    txt(cx, cy - math.floor(fs * 0.3), 2, math.floor(fs * 0.85), o.label, "\\fsp4")
+    if o.sub then txt(cx, cy + math.floor(fs * 0.3), 8, g.lf, o.sub, "\\fsp2") end
+  end
+  -- log column
+  local y, step = g.ly0, math.floor(g.lf * 1.6)
+  for _, l in ipairs(o.lines or {}) do
+    if y > g.by0 - g.lf then break end
+    txt(g.lx, y, 7, g.lf, l); y = y + step
+  end
+  -- link bar
+  local bc = o.barcol or ACCENT
+  box(g.bx0, g.by0, g.bx1, g.by1, "FFFFFF", 0xF4)
+  frame(g.bx0, g.by0, g.bx1, g.by1, t, bc, 0x00)
+  box(g.bx0, g.by0, g.bx0 + math.max(3, t * 3), g.by1, bc, 0)
+  if o.bar then txt(g.bx0 + math.floor(fs * 0.8), math.floor((g.by0 + g.by1) / 2), 4, math.floor(fs * 0.9), o.bar) end
+  if o.foot then txt(math.floor(w / 2), g.footy, 5, g.lf, o.foot, "\\fsp1") end
+end
+function prompt.wrap(s, n)            -- word wrap for the log column
+  local out, cur = {}, ""
+  for word in s:gmatch("%S+") do
+    if #cur + #word + 1 > n and cur ~= "" then out[#out + 1] = cur; cur = word
+    else cur = cur == "" and word or (cur .. " " .. word) end
+  end
+  if cur ~= "" then out[#out + 1] = cur end
+  return out
+end
+prompt.dump = os.getenv("OMARAPTOR_TEST_DUMP")   -- tests: the drawn home screen as ASS
+prompt.foot = { { "SUPER+V", "FFFFFF", 0x30 }, { " PASTE    ", "FFFFFF", 0x98 }, { "ENTER", "FFFFFF", 0x30 },
+  { " ENGAGE    ", "FFFFFF", 0x98 }, { "ESC", "FFFFFF", 0x30 }, { " CLOSE", "FFFFFF", 0x98 } }
+-- home screen helpers (table fields: the main chunk is at the 200-locals limit)
+function prompt.R(ass, x0, y0, x1, y1, col, al)
+  if x1 <= x0 or y1 <= y0 or al >= 255 then return end
+  ass:new_event()
+  ass:append(string.format("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%02X&\\p1}", col, al))
+  ass:draw_start(); ass:rect_cw(math.floor(x0), math.floor(y0), math.floor(x1), math.floor(y1)); ass:draw_stop()
+end
+function prompt.T(ass, x, y, an, f, s_, col, al, extra)
+  ass:new_event()
+  ass:append(string.format("{\\an%d\\pos(%d,%d)\\fn%s\\fs%d\\bord0\\shad0\\q2\\1c&H%s&\\1a&H%02X&%s}%s",
+    an, math.floor(x), math.floor(y), MONO, math.floor(f), col, al, extra or "", (s_:gsub("[{}\\]", ""))))
+end
+-- idle gauge column under the log rows: SIGNAL / BUFFER bars all dark, tiles SAFE / STBY / HOLD
